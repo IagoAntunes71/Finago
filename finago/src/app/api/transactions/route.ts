@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
-import { Transaction } from '@/types/finance';
+import { CategoryType, Transaction } from '@/types/finance';
 
 function isAuthorized(req: NextRequest): boolean {
     const expected = process.env.NEXT_PUBLIC_FINAGO_TOKEN;
@@ -18,6 +18,110 @@ function parseAmount(raw: unknown): number {
         .replace(/\.(?=\d{3}(?:,|$))/g, '')
         .replace(',', '.');
     return Math.abs(parseFloat(cleaned)) || 0;
+}
+
+function normalizeText(text: string): string {
+    return text
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+}
+
+function inferCategory(title: string): CategoryType {
+    const normalized = normalizeText(title);
+
+    const foodKeywords = [
+        'ifood',
+        'rappi',
+        'uber eats',
+        'restaurante',
+        'lanchonete',
+        'hamburgueria',
+        'burger',
+        'pizzaria',
+        'pizza',
+        'churrascaria',
+        'sushi',
+        'cafe',
+        'cafeteria',
+        'sorveteria',
+        'acai',
+        'bar ',
+        'pub',
+        'bistro',
+        'cantina',
+        'mcdonalds',
+        'mc donalds',
+        'starbucks',
+        'madero',
+        'outback',
+        'subway',
+        'coco bambu',
+        'giraffas',
+        'habibs',
+        'spoleto',
+    ];
+
+    const transportKeywords = [
+        'uber',
+        '99app',
+        '99pop',
+        '99 ',
+        'cabify',
+        'indrive',
+        'posto',
+        'combustivel',
+        'gasolina',
+        'etanol',
+        'shell',
+        'ipiranga',
+        'petrobras',
+        'br mania',
+        'estacionamento',
+        'estapar',
+        'pedagio',
+        'sem parar',
+        'veloe',
+        'conectcar',
+        'azul linhas',
+        'gol linhas',
+        'latam',
+        'metro',
+        'onibus',
+    ];
+
+    const marketKeywords = [
+        'mercado',
+        'supermercado',
+        'hipermercado',
+        'atacadao',
+        'assai',
+        'carrefour',
+        'pao de acucar',
+        'extra ',
+        'padaria',
+        'panificadora',
+        'acougue',
+        'hortifruti',
+        'sacolao',
+        'feira',
+        'farmacia',
+        'drogaria',
+        'droga raia',
+        'drogasil',
+        'pague menos',
+        'panvel',
+        'petz',
+        'cobasi',
+        'mercadinho',
+        'armazem',
+    ];
+
+    if (foodKeywords.some((kw) => normalized.includes(kw))) return 'food';
+    if (transportKeywords.some((kw) => normalized.includes(kw))) return 'transport';
+    if (marketKeywords.some((kw) => normalized.includes(kw))) return 'market';
+
+    return 'other';
 }
 
 export async function GET(req: NextRequest) {
@@ -68,16 +172,21 @@ export async function POST(req: NextRequest) {
         hour12: false,
     }).format(now);
 
-    const rows = items.map((item, idx) => ({
-        id: item.id || `finago-${Date.now()}-${idx}`,
-        title: String(item.title || 'Compra Apple Pay').trim(),
-        amount: parseAmount(item.amount),
-        method: item.method || 'Cartão',
-        kind: item.kind || 'expense',
-        category: item.category || 'other',
-        date: item.date || defaultDate,
-        time: item.time || defaultTime,
-    }));
+    const rows = items.map((item, idx) => {
+        const cleanTitle = String(item.title || 'Compra Apple Pay').trim();
+        const resolvedCategory = item.category ? item.category : inferCategory(cleanTitle);
+
+        return {
+            id: item.id || `finago-${Date.now()}-${idx}`,
+            title: cleanTitle,
+            amount: parseAmount(item.amount),
+            method: item.method || 'Cartão',
+            kind: item.kind || 'expense',
+            category: resolvedCategory,
+            date: item.date || defaultDate,
+            time: item.time || defaultTime,
+        };
+    });
 
     const { error } = await supabaseAdmin.from('finago_transactions').upsert(rows);
 
