@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Home,
   BarChart2,
@@ -14,6 +14,8 @@ import {
   Upload,
   X,
   CheckCircle2,
+  RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import {
   BudgetConfig,
@@ -24,14 +26,13 @@ import {
 } from '@/types/finance';
 import { formatBRL, parseBankStatement } from '@/utils/parsers';
 
-const STORAGE_KEY_TX = 'finago_transactions_v1';
-const STORAGE_KEY_CFG = 'finago_config_v1';
+const API_TOKEN = process.env.NEXT_PUBLIC_FINAGO_TOKEN || '';
 
 const DEFAULT_CONFIG: BudgetConfig = {
-  userName: 'Lucas',
+  userName: 'Iago',
   monthlyBudget: 3250,
   invoiceDueDate: '5/12',
-  initialInvoiceAmount: 1054.6,
+  initialInvoiceAmount: 0,
 };
 
 interface DateInfo {
@@ -54,58 +55,13 @@ function getTodayISO() {
   return new Date().toISOString().split('T')[0];
 }
 
-function getInitialTransactions(today: string): Transaction[] {
-  return [
-    {
-      id: 'finago-1',
-      title: 'iFood · Madero',
-      amount: 54.9,
-      method: 'Cartão',
-      kind: 'expense',
-      category: 'food',
-      date: today,
-      time: '20:12',
-    },
-    {
-      id: 'finago-2',
-      title: 'Uber',
-      amount: 19.5,
-      method: 'Cartão',
-      kind: 'expense',
-      category: 'transport',
-      date: today,
-      time: '18:40',
-    },
-    {
-      id: 'finago-3',
-      title: 'Padaria Santa Clara',
-      amount: 13.0,
-      method: 'Pix',
-      kind: 'expense',
-      category: 'market',
-      date: today,
-      time: '08:05',
-    },
-    {
-      id: 'finago-4',
-      title: 'Gastos anteriores do mês',
-      amount: 1926.2,
-      method: 'Cartão',
-      kind: 'expense',
-      category: 'other',
-      date: '2026-12-01',
-      time: '10:00',
-    },
-  ];
-}
-
 export default function FinagoApp() {
   const [activeTab, setActiveTab] = useState<'inicio' | 'resumo' | 'cartoes' | 'perfil'>('inicio');
   const [config, setConfig] = useState<BudgetConfig>(DEFAULT_CONFIG);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [showAllTransactions, setShowAllTransactions] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const [syncing, setSyncing] = useState(true);
   const [dateInfo, setDateInfo] = useState<DateInfo>(INITIAL_DATE_INFO);
 
   // Estados do formulário "+ Anotar um gasto"
@@ -115,7 +71,30 @@ export default function FinagoApp() {
   const [kind, setKind] = useState<TransactionKind>('expense');
   const [category, setCategory] = useState<CategoryType>('food');
 
-  // Calcula data atual e carrega dados locais apenas no cliente
+  const syncFromCloud = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const headers = { 'x-api-key': API_TOKEN };
+      const [txRes, cfgRes] = await Promise.all([
+        fetch('/api/transactions', { headers }),
+        fetch('/api/config', { headers }),
+      ]);
+
+      if (txRes.ok) {
+        const txData = await txRes.json();
+        setTransactions(txData.transactions || []);
+      }
+      if (cfgRes.ok) {
+        const cfgData = await cfgRes.json();
+        if (cfgData.config) setConfig(cfgData.config);
+      }
+    } catch {
+      // Mantém estado atual caso esteja temporariamente offline
+    } finally {
+      setSyncing(false);
+    }
+  }, []);
+
   useEffect(() => {
     const now = new Date();
     const todayISO = getTodayISO();
@@ -138,25 +117,9 @@ export default function FinagoApp() {
       greeting,
     });
 
-    const savedTx = localStorage.getItem(STORAGE_KEY_TX);
-    const savedCfg = localStorage.getItem(STORAGE_KEY_CFG);
-    if (savedCfg) setConfig(JSON.parse(savedCfg));
-    if (savedTx) {
-      setTransactions(JSON.parse(savedTx));
-    } else {
-      setTransactions(getInitialTransactions(todayISO));
-    }
-    setLoaded(true);
-  }, []);
+    syncFromCloud();
+  }, [syncFromCloud]);
 
-  // Persistir dados locais do Finago
-  useEffect(() => {
-    if (!loaded) return;
-    localStorage.setItem(STORAGE_KEY_TX, JSON.stringify(transactions));
-    localStorage.setItem(STORAGE_KEY_CFG, JSON.stringify(config));
-  }, [transactions, config, loaded]);
-
-  // Métricas consolidadas do Finago (sem duplicidade de fatura ou transferências)
   const metrics = useMemo(() => {
     const totalSpent = transactions
         .filter((t) => t.kind === 'expense')
@@ -191,7 +154,7 @@ export default function FinagoApp() {
     };
   }, [transactions, config, dateInfo]);
 
-  function handleAddTransaction(e: React.FormEvent) {
+  async function handleAddTransaction(e: React.FormEvent) {
     e.preventDefault();
     const parsedAmount = parseFloat(amountInput.replace(',', '.'));
     if (!title.trim() || isNaN(parsedAmount) || parsedAmount <= 0) return;
@@ -215,6 +178,38 @@ export default function FinagoApp() {
     setAmountInput('');
     setKind('expense');
     setIsModalOpen(false);
+
+    await fetch('/api/transactions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': API_TOKEN,
+      },
+      body: JSON.stringify(newTx),
+    });
+  }
+
+  async function handleDeleteTransaction(id: string) {
+    setTransactions((prev) => prev.filter((t) => t.id !== id));
+    await fetch(`/api/transactions?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { 'x-api-key': API_TOKEN },
+    });
+  }
+
+  async function handleSaveConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setSyncing(true);
+    await fetch('/api/config', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': API_TOKEN,
+      },
+      body: JSON.stringify(config),
+    });
+    setSyncing(false);
+    alert('Configurações salvas na nuvem!');
   }
 
   function handleFileImport(e: React.ChangeEvent<HTMLInputElement>) {
@@ -222,13 +217,21 @@ export default function FinagoApp() {
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       const content = String(event.target?.result || '');
       const imported = parseBankStatement(content, file.name);
       if (imported.length > 0) {
         setTransactions((prev) => [...imported, ...prev]);
-        alert(`Finago: ${imported.length} lançamentos importados com sucesso!`);
         setIsModalOpen(false);
+        await fetch('/api/transactions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': API_TOKEN,
+          },
+          body: JSON.stringify(imported),
+        });
+        alert(`Finago: ${imported.length} lançamentos importados e salvos na nuvem!`);
       } else {
         alert('Não foi possível identificar lançamentos neste arquivo CSV/OFX.');
       }
@@ -271,7 +274,6 @@ export default function FinagoApp() {
 
   return (
       <div className="mx-auto flex min-h-screen max-w-md flex-col justify-between pb-24">
-        {/* CONTEÚDO PRINCIPAL */}
         <main className="px-5 pt-8">
           {/* Cabeçalho Finago */}
           <header className="mb-5 flex items-center justify-between">
@@ -286,13 +288,23 @@ export default function FinagoApp() {
                 {dateInfo.greeting}, {config.userName}
               </h1>
             </div>
-            <button
-                onClick={() => setActiveTab('perfil')}
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-[#E5E3DC] text-sm font-semibold text-neutral-700"
-                aria-label="Perfil"
-            >
-              {config.userName.charAt(0).toUpperCase()}
-            </button>
+
+            <div className="flex items-center gap-2">
+              <button
+                  onClick={syncFromCloud}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-neutral-500 shadow-sm"
+                  aria-label="Sincronizar"
+              >
+                <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin text-[#2E6F40]' : ''}`} />
+              </button>
+              <button
+                  onClick={() => setActiveTab('perfil')}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-[#E5E3DC] text-sm font-semibold text-neutral-700"
+                  aria-label="Perfil"
+              >
+                {config.userName.charAt(0).toUpperCase()}
+              </button>
+            </div>
           </header>
 
           {activeTab === 'inicio' && (
@@ -321,7 +333,6 @@ export default function FinagoApp() {
                     nos próximos {dateInfo.remainingDays} dias
                   </p>
 
-                  {/* Barra de Progresso */}
                   <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-neutral-700">
                     <div
                         className="h-full rounded-full bg-[#E5E3DC] transition-all duration-300"
@@ -335,7 +346,7 @@ export default function FinagoApp() {
                   </div>
                 </section>
 
-                {/* Dois Cards Secundários: Gasto hoje & Fatura do cartão */}
+                {/* Dois Cards Secundários */}
                 <section className="mb-6 grid grid-cols-2 gap-3">
                   <div className="rounded-2xl bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-neutral-500">
@@ -385,7 +396,7 @@ export default function FinagoApp() {
                   <div className="divide-y divide-neutral-100 rounded-2xl bg-white px-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
                     {displayedList.length === 0 ? (
                         <p className="py-6 text-center text-sm text-neutral-400">
-                          Nenhum gasto registrado hoje.
+                          {syncing ? 'Sincronizando com a nuvem...' : 'Nenhum gasto registrado hoje.'}
                         </p>
                     ) : (
                         displayedList.map((tx) => (
@@ -413,13 +424,22 @@ export default function FinagoApp() {
                                 </div>
                               </div>
 
-                              <span
-                                  className={`text-sm font-semibold ${
-                                      tx.kind === 'expense' ? 'text-[#181A18]' : 'text-neutral-400'
-                                  }`}
-                              >
-                        {tx.kind === 'expense' ? `-${formatBRL(tx.amount)}` : formatBRL(tx.amount)}
-                      </span>
+                              <div className="flex items-center gap-2.5">
+                        <span
+                            className={`text-sm font-semibold ${
+                                tx.kind === 'expense' ? 'text-[#181A18]' : 'text-neutral-400'
+                            }`}
+                        >
+                          {tx.kind === 'expense' ? `-${formatBRL(tx.amount)}` : formatBRL(tx.amount)}
+                        </span>
+                                <button
+                                    onClick={() => handleDeleteTransaction(tx.id)}
+                                    className="text-neutral-300 hover:text-red-500"
+                                    aria-label="Excluir"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
                             </div>
                         ))
                     )}
@@ -470,7 +490,7 @@ export default function FinagoApp() {
           )}
 
           {activeTab === 'perfil' && (
-              <section className="space-y-4 rounded-2xl bg-white p-5">
+              <form onSubmit={handleSaveConfig} className="space-y-4 rounded-2xl bg-white p-5">
                 <h2 className="text-base font-bold">Configurações do Finago</h2>
                 <div>
                   <label className="block text-xs font-medium text-neutral-500">Seu nome</label>
@@ -494,7 +514,24 @@ export default function FinagoApp() {
                       className="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-sm"
                   />
                 </div>
-              </section>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-500">
+                    Dia de vencimento da fatura
+                  </label>
+                  <input
+                      type="text"
+                      value={config.invoiceDueDate}
+                      onChange={(e) => setConfig({ ...config, invoiceDueDate: e.target.value })}
+                      className="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <button
+                    type="submit"
+                    className="w-full rounded-xl bg-[#2E6F40] py-3 text-sm font-semibold text-white"
+                >
+                  Salvar configurações na nuvem
+                </button>
+              </form>
           )}
         </main>
 
@@ -644,7 +681,6 @@ export default function FinagoApp() {
                   </button>
                 </form>
 
-                {/* Importação rápida de CSV / OFX */}
                 <div className="mt-4 border-t border-neutral-100 pt-3">
                   <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-neutral-300 py-2.5 text-xs font-medium text-neutral-600 hover:bg-neutral-50">
                     <Upload className="h-4 w-4" />
