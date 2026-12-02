@@ -34,12 +34,27 @@ const DEFAULT_CONFIG: BudgetConfig = {
   initialInvoiceAmount: 1054.6,
 };
 
+interface DateInfo {
+  todayISO: string;
+  lastDayLabel: string;
+  remainingDays: number;
+  formattedHeaderDate: string;
+  greeting: string;
+}
+
+const INITIAL_DATE_INFO: DateInfo = {
+  todayISO: '',
+  lastDayLabel: '--/--',
+  remainingDays: 1,
+  formattedHeaderDate: '',
+  greeting: 'Olá',
+};
+
 function getTodayISO() {
   return new Date().toISOString().split('T')[0];
 }
 
-function getInitialTransactions(): Transaction[] {
-  const today = getTodayISO();
+function getInitialTransactions(today: string): Transaction[] {
   return [
     {
       id: 'finago-1',
@@ -91,6 +106,7 @@ export default function FinagoApp() {
   const [showAllTransactions, setShowAllTransactions] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [dateInfo, setDateInfo] = useState<DateInfo>(INITIAL_DATE_INFO);
 
   // Estados do formulário "+ Anotar um gasto"
   const [title, setTitle] = useState('');
@@ -99,28 +115,10 @@ export default function FinagoApp() {
   const [kind, setKind] = useState<TransactionKind>('expense');
   const [category, setCategory] = useState<CategoryType>('food');
 
-  // Carregar dados locais do Finago
+  // Calcula data atual e carrega dados locais apenas no cliente
   useEffect(() => {
-    const savedTx = localStorage.getItem(STORAGE_KEY_TX);
-    const savedCfg = localStorage.getItem(STORAGE_KEY_CFG);
-    if (savedCfg) setConfig(JSON.parse(savedCfg));
-    if (savedTx) {
-      setTransactions(JSON.parse(savedTx));
-    } else {
-      setTransactions(getInitialTransactions());
-    }
-    setLoaded(true);
-  }, []);
-
-  // Persistir dados locais do Finago
-  useEffect(() => {
-    if (!loaded) return;
-    localStorage.setItem(STORAGE_KEY_TX, JSON.stringify(transactions));
-    localStorage.setItem(STORAGE_KEY_CFG, JSON.stringify(config));
-  }, [transactions, config, loaded]);
-
-  const dateInfo = useMemo(() => {
     const now = new Date();
+    const todayISO = getTodayISO();
     const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const remainingDays = Math.max(1, lastDayOfMonth - now.getDate() + 1);
     const monthNumber = String(now.getMonth() + 1).padStart(2, '0');
@@ -132,14 +130,31 @@ export default function FinagoApp() {
     const hour = now.getHours();
     const greeting = hour < 12 ? 'Bom dia' : hour < 18 ? 'Boa tarde' : 'Boa noite';
 
-    return {
-      todayISO: getTodayISO(),
+    setDateInfo({
+      todayISO,
       lastDayLabel: `${lastDayOfMonth}/${monthNumber}`,
       remainingDays,
       formattedHeaderDate,
       greeting,
-    };
+    });
+
+    const savedTx = localStorage.getItem(STORAGE_KEY_TX);
+    const savedCfg = localStorage.getItem(STORAGE_KEY_CFG);
+    if (savedCfg) setConfig(JSON.parse(savedCfg));
+    if (savedTx) {
+      setTransactions(JSON.parse(savedTx));
+    } else {
+      setTransactions(getInitialTransactions(todayISO));
+    }
+    setLoaded(true);
   }, []);
+
+  // Persistir dados locais do Finago
+  useEffect(() => {
+    if (!loaded) return;
+    localStorage.setItem(STORAGE_KEY_TX, JSON.stringify(transactions));
+    localStorage.setItem(STORAGE_KEY_CFG, JSON.stringify(config));
+  }, [transactions, config, loaded]);
 
   // Métricas consolidadas do Finago (sem duplicidade de fatura ou transferências)
   const metrics = useMemo(() => {
@@ -191,7 +206,7 @@ export default function FinagoApp() {
       method,
       kind,
       category,
-      date: dateInfo.todayISO,
+      date: dateInfo.todayISO || getTodayISO(),
       time: timeStr,
     };
 
