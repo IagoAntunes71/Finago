@@ -11,6 +11,15 @@ function isAuthorized(req: NextRequest): boolean {
     return headerToken === expected;
 }
 
+function parseAmount(raw: unknown): number {
+    if (typeof raw === 'number') return raw;
+    const cleaned = String(raw || '0')
+        .replace(/[^\d,.-]/g, '')
+        .replace(/\.(?=\d{3}(?:,|$))/g, '')
+        .replace(',', '.');
+    return Math.abs(parseFloat(cleaned)) || 0;
+}
+
 export async function GET(req: NextRequest) {
     if (!isAuthorized(req)) {
         return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
@@ -49,13 +58,20 @@ export async function POST(req: NextRequest) {
     const items: Transaction[] = Array.isArray(body) ? body : [body];
 
     const now = new Date();
-    const defaultDate = now.toISOString().split('T')[0];
-    const defaultTime = now.toTimeString().slice(0, 5);
+    const defaultDate = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Sao_Paulo',
+    }).format(now);
+    const defaultTime = new Intl.DateTimeFormat('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    }).format(now);
 
     const rows = items.map((item, idx) => ({
         id: item.id || `finago-${Date.now()}-${idx}`,
-        title: String(item.title || 'Gasto').trim(),
-        amount: Number(item.amount),
+        title: String(item.title || 'Compra Apple Pay').trim(),
+        amount: parseAmount(item.amount),
         method: item.method || 'Cartão',
         kind: item.kind || 'expense',
         category: item.category || 'other',
