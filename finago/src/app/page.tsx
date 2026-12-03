@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
   Home,
   BarChart2,
@@ -16,6 +17,7 @@ import {
   CheckCircle2,
   RefreshCw,
   Trash2,
+  Landmark,
 } from 'lucide-react';
 import {
   BudgetConfig,
@@ -25,6 +27,11 @@ import {
   TransactionKind,
 } from '@/types/finance';
 import { formatBRL, parseBankStatement } from '@/utils/parsers';
+
+const PluggyConnect = dynamic(
+    () => import('react-pluggy-connect').then((mod) => mod.PluggyConnect),
+    { ssr: false }
+);
 
 const API_TOKEN = process.env.NEXT_PUBLIC_FINAGO_TOKEN || '';
 
@@ -41,6 +48,13 @@ interface DateInfo {
   remainingDays: number;
   formattedHeaderDate: string;
   greeting: string;
+}
+
+interface BankConnection {
+  item_id: string;
+  connector_name: string;
+  status: string;
+  last_sync_at: string | null;
 }
 
 const INITIAL_DATE_INFO: DateInfo = {
@@ -64,6 +78,11 @@ export default function FinagoApp() {
   const [syncing, setSyncing] = useState(true);
   const [dateInfo, setDateInfo] = useState<DateInfo>(INITIAL_DATE_INFO);
 
+  // Estados Open Finance (Pluggy)
+  const [connectToken, setConnectToken] = useState<string | null>(null);
+  const [connections, setConnections] = useState<BankConnection[]>([]);
+  const [syncingBanks, setSyncingBanks] = useState(false);
+
   // Estados do formulário "+ Anotar um gasto"
   const [title, setTitle] = useState('');
   const [amountInput, setAmountInput] = useState('');
@@ -75,9 +94,10 @@ export default function FinagoApp() {
     setSyncing(true);
     try {
       const headers = { 'x-api-key': API_TOKEN };
-      const [txRes, cfgRes] = await Promise.all([
+      const [txRes, cfgRes, connRes] = await Promise.all([
         fetch('/api/transactions', { headers }),
         fetch('/api/config', { headers }),
+        fetch('/api/open-finance/sync?onlyList=1', { headers }),
       ]);
 
       if (txRes.ok) {
@@ -87,6 +107,10 @@ export default function FinagoApp() {
       if (cfgRes.ok) {
         const cfgData = await cfgRes.json();
         if (cfgData.config) setConfig(cfgData.config);
+      }
+      if (connRes.ok) {
+        const connData = await connRes.json();
+        setConnections(connData.connections || []);
       }
     } catch {
       // Mantém estado atual caso esteja temporariamente offline
@@ -153,6 +177,48 @@ export default function FinagoApp() {
       currentInvoice,
     };
   }, [transactions, config, dateInfo]);
+
+  async function handleOpenPluggyConnect() {
+    setSyncingBanks(true);
+    try {
+      const res = await fetch('/api/open-finance/connect-token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': API_TOKEN,
+        },
+      });
+      const data = await res.json();
+      if (data.accessToken) {
+        setConnectToken(data.accessToken);
+      } else {
+        alert(data.error || 'Não foi possível iniciar o Open Finance.');
+      }
+    } catch {
+      alert('Erro ao conectar com o servidor do Open Finance.');
+    } finally {
+      setSyncingBanks(false);
+    }
+  }
+
+  async function handleSyncAllBanks(specificItem?: { itemId: string; connectorName?: string }) {
+    setSyncingBanks(true);
+    try {
+      const res = await fetch('/api/open-finance/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': API_TOKEN,
+        },
+        body: JSON.stringify(specificItem || {}),
+      });
+      const data = await res.json();
+      if (data.connections) setConnections(data.connections);
+      await syncFromCloud();
+    } finally {
+      setSyncingBanks(false);
+    }
+  }
 
   async function handleAddTransaction(e: React.FormEvent) {
     e.preventDefault();
@@ -467,26 +533,80 @@ export default function FinagoApp() {
           )}
 
           {activeTab === 'cartoes' && (
-              <section className="space-y-4 rounded-2xl bg-white p-5">
-                <h2 className="text-base font-bold">Cartão de Crédito</h2>
-                <div className="rounded-xl bg-[#181A18] p-4 text-white">
-                  <p className="text-xs text-neutral-400">Fatura atual em aberto</p>
-                  <p className="mt-1 text-2xl font-bold">{formatBRL(metrics.currentInvoice)}</p>
-                  <p className="mt-1 text-xs text-neutral-400">Vencimento: {config.invoiceDueDate}</p>
-                </div>
-                <button
-                    onClick={() => {
-                      setKind('invoice_payment');
-                      setTitle('Pagamento de fatura');
-                      setAmountInput(String(metrics.currentInvoice.toFixed(2)));
-                      setIsModalOpen(true);
-                    }}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#2E6F40] py-3 text-sm font-semibold text-white"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  Registrar quitação da fatura
-                </button>
-              </section>
+              <div className="space-y-4">
+                <section className="space-y-4 rounded-2xl bg-white p-5">
+                  <h2 className="text-base font-bold">Cartão de Crédito</h2>
+                  <div className="rounded-xl bg-[#181A18] p-4 text-white">
+                    <p className="text-xs text-neutral-400">Fatura atual em aberto</p>
+                    <p className="mt-1 text-2xl font-bold">{formatBRL(metrics.currentInvoice)}</p>
+                    <p className="mt-1 text-xs text-neutral-400">Vencimento: {config.invoiceDueDate}</p>
+                  </div>
+                  <button
+                      onClick={() => {
+                        setKind('invoice_payment');
+                        setTitle('Pagamento de fatura');
+                        setAmountInput(String(metrics.currentInvoice.toFixed(2)));
+                        setIsModalOpen(true);
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#2E6F40] py-3 text-sm font-semibold text-white"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Registrar quitação da fatura
+                  </button>
+                </section>
+
+                {/* Seção Open Finance */}
+                <section className="space-y-3 rounded-2xl bg-white p-5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Landmark className="h-4 w-4 text-[#2E6F40]" />
+                      <h3 className="text-base font-bold text-[#181A18]">Open Finance</h3>
+                    </div>
+                    {connections.length > 0 && (
+                        <button
+                            onClick={() => handleSyncAllBanks()}
+                            disabled={syncingBanks}
+                            className="flex items-center gap-1 text-xs font-semibold text-[#2E6F40]"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${syncingBanks ? 'animate-spin' : ''}`} />
+                          {syncingBanks ? 'Sincronizando...' : 'Sincronizar'}
+                        </button>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-neutral-500">
+                    Conecte sua conta ou cartão para importar Pix, débito e fatura sem duplicar compras
+                    já registradas pelo Apple Pay.
+                  </p>
+
+                  {connections.length > 0 && (
+                      <div className="divide-y divide-neutral-100 rounded-xl bg-[#F5F4F0] px-3">
+                        {connections.map((conn) => (
+                            <div key={conn.item_id} className="flex items-center justify-between py-2.5">
+                              <div>
+                                <p className="text-xs font-semibold text-[#181A18]">
+                                  {conn.connector_name}
+                                </p>
+                                <p className="text-[11px] text-neutral-500">
+                                  Status: {conn.status === 'UPDATED' ? 'Conectado' : conn.status}
+                                </p>
+                              </div>
+                              <span className="h-2 w-2 rounded-full bg-[#2E6F40]" />
+                            </div>
+                        ))}
+                      </div>
+                  )}
+
+                  <button
+                      onClick={handleOpenPluggyConnect}
+                      disabled={syncingBanks}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#2E6F40] py-2.5 text-sm font-semibold text-[#2E6F40] transition active:scale-[0.99]"
+                  >
+                    <Landmark className="h-4 w-4" />
+                    {syncingBanks ? 'Preparando conexão...' : '+ Conectar banco via Open Finance'}
+                  </button>
+                </section>
+              </div>
           )}
 
           {activeTab === 'perfil' && (
@@ -534,6 +654,29 @@ export default function FinagoApp() {
               </form>
           )}
         </main>
+
+        {/* WIDGET PLUGGY CONNECT */}
+        {connectToken && (
+            <PluggyConnect
+                connectToken={connectToken}
+                includeSandbox={true}
+                onSuccess={(data: { item?: { id?: string; connector?: { name?: string } } }) => {
+                  setConnectToken(null);
+                  if (data?.item?.id) {
+                    handleSyncAllBanks({
+                      itemId: data.item.id,
+                      connectorName: data.item.connector?.name,
+                    });
+                  }
+                }}
+                onError={() => {
+                  setConnectToken(null);
+                }}
+                onClose={() => {
+                  setConnectToken(null);
+                }}
+            />
+        )}
 
         {/* BARRA DE NAVEGAÇÃO INFERIOR */}
         <nav className="fixed bottom-0 left-0 right-0 mx-auto flex max-w-md items-center justify-around border-t border-neutral-200/80 bg-[#F5F4F0]/95 px-4 pb-5 pt-2.5 backdrop-blur">
