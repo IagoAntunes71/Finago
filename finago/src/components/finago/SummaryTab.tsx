@@ -10,6 +10,7 @@ import {
     Layers,
     Package,
     SlidersHorizontal,
+    CalendarClock,
 } from 'lucide-react';
 import { CategoryType, Transaction } from '@/types/finance';
 import { formatBRL } from '@/utils/parsers';
@@ -71,6 +72,7 @@ export function SummaryTab({
             transition={SPRING_GENTLE}
             className="space-y-4"
         >
+            {/* CARD 1: GASTOS POR CATEGORIA */}
             <section className="finago-surface-1 space-y-4 rounded-[26px] p-5">
                 <div className="flex items-center justify-between">
                     <div>
@@ -158,6 +160,98 @@ export function SummaryTab({
                 </div>
             </section>
 
+            {/* CARD 2: ASSINATURAS & GASTOS FIXOS DETECTADOS */}
+            <section className="finago-surface-1 space-y-3.5 rounded-[26px] p-5">
+                <div className="flex items-center justify-between">
+                    <div>
+                        <h3 className="flex items-center gap-2 text-base font-bold text-[#F5F7F5]">
+                            <CalendarClock className="h-4 w-4 text-[#A78BFA]" />
+                            Assinaturas & Fixos
+                        </h3>
+                        <p className="text-xs text-[#9CA8A0]">
+                            Quanto do seu teto mensal já está reservado para recorrentes
+                        </p>
+                    </div>
+                    <span className="rounded-full border border-[#A78BFA]/30 bg-[#A78BFA]/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#A78BFA]">
+            {metrics.fixedShareOfBudget.toFixed(0)}% do teto
+          </span>
+                </div>
+
+                <div className="finago-surface-2 rounded-2xl p-4">
+                    <div className="flex items-baseline justify-between gap-2">
+                        <div>
+                            <p className="text-[11px] font-medium text-[#9CA8A0]">
+                                Reservado para fixos/mês
+                            </p>
+                            <div className="mt-1">
+                                <SplitCurrencyTicker value={metrics.totalFixedMonthly} size="compact" />
+                            </div>
+                        </div>
+
+                        <div className="text-right">
+                            <p className="text-[11px] font-medium text-[#9CA8A0]">
+                                Livre para variáveis
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-bold text-[#22C55E]">
+                                {formatBRL(metrics.freeAfterFixed, false)}
+                            </p>
+                        </div>
+                    </div>
+
+                    <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-white/[0.07]">
+                        <motion.div
+                            initial={{ width: 0 }}
+                            animate={{ width: `${metrics.fixedShareOfBudget}%` }}
+                            transition={{ duration: 0.7, ease: 'easeOut' }}
+                            className="h-full rounded-full bg-[#A78BFA]"
+                        />
+                    </div>
+                </div>
+
+                {metrics.recurringSubscriptions.length === 0 ? (
+                    <p className="py-2 text-center text-xs text-[#6E7771]">
+                        Nenhuma assinatura ou cobrança recorrente identificada ainda.
+                    </p>
+                ) : (
+                    <div className="divide-y divide-white/[0.06] rounded-2xl border border-white/[0.07] bg-[#1A211D] px-3.5">
+                        {metrics.recurringSubscriptions.map((sub) => (
+                            <div
+                                key={sub.key}
+                                onClick={() => onSelectTx(sub.latestTx)}
+                                className="flex cursor-pointer items-center justify-between gap-3 py-3 transition-colors hover:bg-white/[0.02]"
+                            >
+                                <div className="min-w-0">
+                                    <p className="truncate text-xs font-bold text-[#F5F7F5]">
+                                        {sub.title}
+                                    </p>
+                                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <span className="rounded border border-[#A78BFA]/25 bg-[#A78BFA]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#A78BFA]">
+                      {sub.isConfirmedMultiMonth
+                          ? `Recorrente · ${sub.monthsCount} meses`
+                          : 'Assinatura'}
+                    </span>
+                                        <span
+                                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                                sub.chargedThisMonth
+                                                    ? 'border-[#22C55E]/25 bg-[#22C55E]/10 text-[#22C55E]'
+                                                    : 'border-white/[0.08] bg-white/[0.04] text-[#9CA8A0]'
+                                            }`}
+                                        >
+                      {sub.chargedThisMonth ? 'Lançado no mês' : 'Previsto'}
+                    </span>
+                                    </div>
+                                </div>
+
+                                <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-[#F5F7F5]">
+                  {formatBRL(sub.estimatedAmount)}
+                </span>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </section>
+
+            {/* CARD 3: EXTRATO FILTRADO */}
             <section className="finago-surface-1 rounded-[26px] p-5">
                 <h3 className="text-sm font-bold text-[#F5F7F5]">
                     {selectedCategoryFilter

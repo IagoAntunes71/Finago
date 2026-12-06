@@ -14,10 +14,14 @@ import {
     Trash2,
     Camera,
     LogOut,
+    Repeat,
+    Copy,
+    Zap,
 } from 'lucide-react';
-import { BankConnection, BudgetConfig } from '@/types/finance';
+import { BankConnection, BudgetConfig, CategoryRule } from '@/types/finance';
 import { formatBRL } from '@/utils/parsers';
 import {
+    CATEGORY_META,
     getBankAccentColor,
     normalizeBankDisplayName,
 } from '@/utils/financeHelpers';
@@ -56,6 +60,7 @@ export function ProfileTab({
                                config,
                                setConfig,
                                connections,
+                               categoryRules,
                                activeBanksCount,
                                profileSection,
                                setProfileSection,
@@ -66,6 +71,8 @@ export function ProfileTab({
                                onOpenPluggyConnect,
                                onSyncAllBanks,
                                onRemoveConnection,
+                               onDeleteCategoryRule,
+                               onCopyWebhookUrl,
                                onFileImport,
                                onSyncCloud,
                                onSignOut,
@@ -74,9 +81,10 @@ export function ProfileTab({
     config: BudgetConfig;
     setConfig: React.Dispatch<React.SetStateAction<BudgetConfig>>;
     connections: BankConnection[];
+    categoryRules: CategoryRule[];
     activeBanksCount: number;
-    profileSection: 'menu' | 'banks' | 'limits' | 'account';
-    setProfileSection: (sec: 'menu' | 'banks' | 'limits' | 'account') => void;
+    profileSection: 'menu' | 'banks' | 'rules' | 'limits' | 'account';
+    setProfileSection: (sec: 'menu' | 'banks' | 'rules' | 'limits' | 'account') => void;
     savingConfig: boolean;
     syncingBanks: boolean;
     onSaveConfig: (e: React.FormEvent) => void;
@@ -84,6 +92,8 @@ export function ProfileTab({
     onOpenPluggyConnect: (existingItemId?: string) => void;
     onSyncAllBanks: (specificItem?: { itemId: string; connectorName?: string }) => void;
     onRemoveConnection: (itemId: string, name: string) => void;
+    onDeleteCategoryRule: (id: string, keyword: string) => void;
+    onCopyWebhookUrl: () => void;
     onFileImport: (e: React.ChangeEvent<HTMLInputElement>) => void;
     onSyncCloud: () => void;
     onSignOut: () => void;
@@ -298,7 +308,7 @@ export function ProfileTab({
                         </AnimatePresence>
                     </div>
 
-                    {/* 2. Bancos Conectados */}
+                    {/* 2. Bancos Conectados & Webhook */}
                     <div>
                         <button
                             type="button"
@@ -340,7 +350,7 @@ export function ProfileTab({
                                     <div className="space-y-3 rounded-2xl border border-white/[0.07] bg-[#1A211D] p-3.5">
                                         <div className="flex items-center justify-between">
                                             <p className="text-[11px] leading-relaxed text-[#9CA8A0]">
-                                                Gerencie seus bancos conectados no seu perfil.
+                                                Sincronização automática ativa via Webhook Pluggy.
                                             </p>
 
                                             {connections.length > 0 && (
@@ -443,13 +453,114 @@ export function ProfileTab({
                                                 ? 'Preparando conexão...'
                                                 : '+ Conectar banco via Open Finance'}
                                         </button>
+
+                                        <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-[#131815] px-3 py-2">
+                      <span className="inline-flex items-center gap-1.5 text-[10.5px] text-[#9CA8A0]">
+                        <Zap className="h-3 w-3 text-[#22C55E]" />
+                        URL Webhook Pluggy
+                      </span>
+                                            <button
+                                                type="button"
+                                                onClick={onCopyWebhookUrl}
+                                                className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#38BDF8] hover:underline"
+                                            >
+                                                <Copy className="h-3 w-3" />
+                                                Copiar URL
+                                            </button>
+                                        </div>
                                     </div>
                                 </motion.div>
                             )}
                         </AnimatePresence>
                     </div>
 
-                    {/* 3. Limite & Fatura */}
+                    {/* 3. Regras de Categoria Aprendidas */}
+                    <div>
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setProfileSection(profileSection === 'rules' ? 'menu' : 'rules')
+                            }
+                            className={`flex w-full items-center justify-between rounded-2xl px-4 py-3.5 text-left transition-colors ${
+                                profileSection === 'rules'
+                                    ? 'bg-[#22C55E]/[0.08] text-[#F5F7F5]'
+                                    : 'text-[#D7DDD9] hover:bg-white/[0.03]'
+                            }`}
+                        >
+                            <div className="flex items-center gap-3.5">
+                                <Repeat className="h-[18px] w-[18px] text-[#9CA8A0]" strokeWidth={1.7} />
+                                <span className="text-sm font-medium">Regras de Categoria</span>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                <span className="font-mono text-xs text-[#9CA8A0]">
+                  {categoryRules.length}
+                </span>
+                                <ChevronRight
+                                    className={`h-4 w-4 text-[#6E7771] transition-transform ${
+                                        profileSection === 'rules' ? 'rotate-90 text-[#22C55E]' : ''
+                                    }`}
+                                />
+                            </div>
+                        </button>
+
+                        <AnimatePresence>
+                            {profileSection === 'rules' && (
+                                <motion.div
+                                    initial={{ height: 0, opacity: 0 }}
+                                    animate={{ height: 'auto', opacity: 1 }}
+                                    exit={{ height: 0, opacity: 0 }}
+                                    transition={SPRING_SNAPPY}
+                                    className="overflow-hidden px-4 pb-4 pt-2"
+                                >
+                                    <div className="space-y-2.5 rounded-2xl border border-white/[0.07] bg-[#1A211D] p-3.5">
+                                        <p className="text-[11px] leading-relaxed text-[#9CA8A0]">
+                                            Toque em qualquer gasto e marque &ldquo;Aplicar sempre para descrições
+                                            parecidas&rdquo; para criar regras automáticas.
+                                        </p>
+
+                                        {categoryRules.length === 0 ? (
+                                            <p className="py-2 text-center text-xs text-[#6E7771]">
+                                                Nenhuma regra personalizada salva ainda.
+                                            </p>
+                                        ) : (
+                                            <div className="divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/[0.07] bg-[#131815]">
+                                                {categoryRules.map((rule) => {
+                                                    const meta = CATEGORY_META[rule.category] || CATEGORY_META.other;
+                                                    return (
+                                                        <div
+                                                            key={rule.id}
+                                                            className="flex items-center justify-between px-3 py-2"
+                                                        >
+                                                            <div className="min-w-0 pr-2">
+                                                                <p className="truncate font-mono text-xs font-semibold text-[#F5F7F5]">
+                                                                    &ldquo;{rule.keyword}&rdquo;
+                                                                </p>
+                                                                <p className="text-[10.5px] text-[#9CA8A0]">
+                                                                    Vai para <strong style={{ color: meta.hex }}>{meta.label}</strong>
+                                                                </p>
+                                                            </div>
+
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => onDeleteCategoryRule(rule.id, rule.keyword)}
+                                                                className="rounded-lg p-1.5 text-[#6E7771] hover:bg-rose-500/10 hover:text-rose-400"
+                                                                aria-label="Remover regra"
+                                                            >
+                                                                <Trash2 className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                    </div>
+                                </motion.div>
+                            )}
+                        </AnimatePresence>
+                    </div>
+
+                    {/* 4. Limite & Fatura */}
                     <div>
                         <button
                             type="button"
@@ -535,7 +646,7 @@ export function ProfileTab({
                         </AnimatePresence>
                     </div>
 
-                    {/* 4. Importar Extrato */}
+                    {/* 5. Importar Extrato */}
                     <button
                         type="button"
                         onClick={() => importInputRef.current?.click()}
@@ -556,7 +667,7 @@ export function ProfileTab({
                         className="hidden"
                     />
 
-                    {/* 5. Sincronizar Nuvem */}
+                    {/* 6. Sincronizar Nuvem */}
                     <button
                         type="button"
                         onClick={onSyncCloud}

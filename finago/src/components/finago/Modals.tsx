@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Sparkles, Trash2, Upload } from 'lucide-react';
+import { X, Sparkles, Trash2, Upload, Repeat } from 'lucide-react';
 import {
+    CategoryRule,
     CategoryType,
     PaymentMethod,
     Transaction,
@@ -12,7 +13,9 @@ import {
 import { formatBRL } from '@/utils/parsers';
 import {
     CATEGORY_META,
+    extractRuleKeyword,
     hasInstallmentPattern,
+    matchUserCategoryRule,
     normalizePaymentMethod,
 } from '@/utils/financeHelpers';
 import { SPRING_SNAPPY } from './VisualPrimitives';
@@ -34,6 +37,7 @@ export function AddTransactionModal({
                                         onSubmit,
                                         onFileImport,
                                         selectableBankNames,
+                                        categoryRules = [],
                                         kind,
                                         setKind,
                                         selectedBankLabel,
@@ -52,6 +56,7 @@ export function AddTransactionModal({
     onSubmit: (e: React.FormEvent) => void;
     onFileImport: (e: React.ChangeEvent<HTMLInputElement>) => void;
     selectableBankNames: string[];
+    categoryRules?: CategoryRule[];
     kind: TransactionKind;
     setKind: (k: TransactionKind) => void;
     selectedBankLabel: string;
@@ -128,7 +133,10 @@ export function AddTransactionModal({
                                     onChange={(e) => {
                                         const nextTitle = e.target.value;
                                         setTitle(nextTitle);
-                                        if (hasInstallmentPattern(nextTitle)) {
+                                        const learned = matchUserCategoryRule(nextTitle, categoryRules);
+                                        if (learned) {
+                                            setCategory(learned);
+                                        } else if (hasInstallmentPattern(nextTitle)) {
                                             setCategory('installments');
                                         }
                                     }}
@@ -272,9 +280,23 @@ export function EditTransactionModal({
                                      }: {
     tx: Transaction | null;
     onClose: () => void;
-    onUpdateCategory: (tx: Transaction, newCategory: CategoryType) => void;
+    onUpdateCategory: (
+        tx: Transaction,
+        newCategory: CategoryType,
+        ruleKeyword?: string
+    ) => void;
     onDelete: (id: string) => void;
 }) {
+    const [applyAlways, setApplyAlways] = useState(false);
+    const [ruleKeyword, setRuleKeyword] = useState('');
+
+    useEffect(() => {
+        if (tx) {
+            setApplyAlways(false);
+            setRuleKeyword(extractRuleKeyword(tx.title));
+        }
+    }, [tx]);
+
     return (
         <AnimatePresence>
             {tx && (
@@ -312,7 +334,46 @@ export function EditTransactionModal({
                             </button>
                         </div>
 
-                        <div className="mt-5">
+                        {/* Regra aprendida por usuário */}
+                        <div className="mt-4 rounded-2xl border border-white/[0.08] bg-[#1A211D] p-3">
+                            <label className="flex cursor-pointer items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5">
+                                    <Repeat className="h-4 w-4 shrink-0 text-[#22C55E]" />
+                                    <div>
+                                        <p className="text-xs font-semibold text-[#F5F7F5]">
+                                            Aplicar sempre para descrições parecidas
+                                        </p>
+                                        <p className="text-[10.5px] text-[#9CA8A0]">
+                                            Salva uma regra automática para futuras compras
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <input
+                                    type="checkbox"
+                                    checked={applyAlways}
+                                    onChange={(e) => setApplyAlways(e.target.checked)}
+                                    className="h-4 w-4 accent-[#22C55E]"
+                                />
+                            </label>
+
+                            {applyAlways && (
+                                <div className="mt-2.5 border-t border-white/[0.06] pt-2.5">
+                                    <label className="block text-[10.5px] font-medium text-[#9CA8A0]">
+                                        Palavra-chave identificada
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={ruleKeyword}
+                                        onChange={(e) => setRuleKeyword(e.target.value)}
+                                        placeholder="Ex: ifood, olx danilo, 99 ride"
+                                        className="mt-1 w-full rounded-xl border border-white/[0.09] bg-[#131815] px-3 py-2 font-mono text-xs text-[#F5F7F5] outline-none focus:border-[#22C55E]"
+                                    />
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="mt-4">
                             <p className="flex items-center gap-1.5 text-xs font-semibold text-[#9CA8A0]">
                                 <Sparkles className="h-3.5 w-3.5 text-[#22C55E]" />
                                 Mover para categoria
@@ -326,7 +387,15 @@ export function EditTransactionModal({
                                         <button
                                             key={cat}
                                             type="button"
-                                            onClick={() => onUpdateCategory(tx, cat)}
+                                            onClick={() =>
+                                                onUpdateCategory(
+                                                    tx,
+                                                    cat,
+                                                    applyAlways && ruleKeyword.trim().length >= 2
+                                                        ? ruleKeyword.trim()
+                                                        : undefined
+                                                )
+                                            }
                                             className={`flex items-center gap-2.5 rounded-2xl border px-3.5 py-3 text-left text-xs font-semibold transition ${
                                                 active
                                                     ? 'border-[#22C55E]/60 bg-[#22C55E]/12 text-[#F5F7F5]'

@@ -26,6 +26,26 @@ export interface Transaction {
     itemId?: string;
 }
 
+export interface CategoryRule {
+    id: string;
+    keyword: string;
+    category: CategoryType;
+    createdAt?: string;
+}
+
+export interface RecurringSubscription {
+    key: string;
+    title: string;
+    estimatedAmount: number;
+    category: CategoryType;
+    method: PaymentMethod;
+    monthsCount: number;
+    lastDate: string;
+    chargedThisMonth: boolean;
+    isConfirmedMultiMonth: boolean;
+    latestTx: Transaction;
+}
+
 export interface BudgetConfig {
     userName: string;
     monthlyBudget: number;

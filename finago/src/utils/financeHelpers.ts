@@ -1,8 +1,10 @@
 import {
     BankConnection,
     BudgetConfig,
+    CategoryRule,
     CategoryType,
     PaymentMethod,
+    RecurringSubscription,
     Transaction,
 } from '@/types/finance';
 
@@ -119,13 +121,59 @@ export const INITIAL_DATE_INFO: DateInfo = {
     greeting: 'Olá',
 };
 
-export function normalizePaymentMethod(raw?: string | null): PaymentMethod {
-    const clean = String(raw || '').trim();
-    const norm = clean
+export function normalizeForMatch(text?: string | null): string {
+    return String(text || '')
         .toLowerCase()
         .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+}
 
+export function extractRuleKeyword(title?: string | null): string {
+    let cleaned = normalizeForMatch(title);
+    if (!cleaned) return '';
+
+    // Remove prefixos comuns de adquirentes e extratos bancários
+    cleaned = cleaned
+        .replace(
+            /^(compra\s+no\s+(debito|credito)\s*\|\s*|pix\s+(enviado|recebido)\s+(para|de)\s+|pagamento\s+(de\s+)?|pag\*\s*|pg\s*\*\s*|zp\s*\*\s*|mp\s*\*\s*|mercpago\s*\*\s*|ifd\s*\*\s*|dl\s*\*\s*|ebn\s*\*\s*)/i,
+            ''
+        )
+        .replace(/(?<![\d/])\d{1,2}\/\d{1,2}(?![\d/])/g, ' ') // Remove parcelas 4/10
+        .replace(/\b[a-z]{0,3}\d{4,}\b/g, ' ') // Remove códigos como Pe06477
+        .replace(/[^a-z0-9\s.*-]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const words = cleaned.split(' ').filter((w) => w.length >= 2);
+    if (words.length === 0) return normalizeForMatch(title).slice(0, 24);
+    return words.slice(0, 2).join(' ');
+}
+
+export function matchUserCategoryRule(
+    title: string,
+    rules: Array<{ keyword: string; category: CategoryType }>
+): CategoryType | null {
+    if (!rules || rules.length === 0) return null;
+    const normTitle = normalizeForMatch(title);
+    if (!normTitle) return null;
+
+    // Prioriza palavras-chave mais específicas (mais longas)
+    const sorted = [...rules].sort(
+        (a, b) => normalizeForMatch(b.keyword).length - normalizeForMatch(a.keyword).length
+    );
+
+    for (const rule of sorted) {
+        const kw = normalizeForMatch(rule.keyword);
+        if (kw.length >= 2 && normTitle.includes(kw)) {
+            return rule.category;
+        }
+    }
+    return null;
+}
+
+export function normalizePaymentMethod(raw?: string | null): PaymentMethod {
+    const norm = normalizeForMatch(raw);
     if (norm === 'cartao' || norm === 'credito') return 'Crédito';
     if (norm === 'pix') return 'Pix';
     if (norm === 'debito') return 'Débito';
@@ -137,7 +185,6 @@ export function hasInstallmentPattern(text?: string | null): boolean {
     const clean = String(text || '').trim();
     if (!clean) return false;
 
-    // Identifica padrões de parcela como 4/10, 02/06, 1/12 (ignorando datas DD/MM/AAAA)
     const regex = /(?<![\d/])(\d{1,2})\/(\d{1,2})(?![\d/])/g;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(clean)) !== null) {
@@ -153,10 +200,7 @@ export function hasInstallmentPattern(text?: string | null): boolean {
 export function normalizeBankDisplayName(rawName?: string | null): string {
     const clean = String(rawName || '').trim();
     if (!clean) return '';
-    const norm = clean
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
+    const norm = normalizeForMatch(clean);
 
     if (
         norm === 'gold' ||
@@ -262,8 +306,115 @@ export function getBrazilDateInfo(now = new Date()): DateInfo {
 }
 
 function isCreditMethod(method?: string | null): boolean {
-    const normalized = normalizePaymentMethod(method);
-    return normalized === 'Crédito';
+    return normalizePaymentMethod(method) === 'Crédito';
+}
+
+const KNOWN_SUBSCRIPTION_KEYWORDS = [
+    'netflix',
+    'spotify',
+    'youtube',
+    'amazon prime',
+    'prime video',
+    'disney',
+    'hbo',
+    'max ',
+    'globoplay',
+    'apple.com/bill',
+    'icloud',
+    'google one',
+    'chatgpt',
+    'openai',
+    'smart fit',
+    'bluefit',
+    'totalpass',
+    'wellhub',
+    'gympass',
+    'academia',
+    'internet',
+    'vivo',
+    'claro',
+    'tim ',
+    'aluguel',
+    'condominio',
+    'plano de saude',
+    'unimed',
+    'seguro',
+    'meli+',
+    'meli mais',
+];
+
+export function detectRecurringSubscriptions(
+    allTransactions: Transaction[],
+    currentMonthPrefix: string
+): RecurringSubscription[] {
+    const expenses = allTransactions.filter(
+        (t) =>
+            t.kind === 'expense' &&
+            t.category !== 'installments' &&
+            !hasInstallmentPattern(t.title)
+    );
+
+    const groups = new Map<string, Transaction[]>();
+
+    for (const tx of expenses) {
+        const key = extractRuleKeyword(tx.title);
+        if (!key || key.length < 3) continue;
+        const list = groups.get(key) || [];
+        list.push(tx);
+        groups.set(key, list);
+    }
+
+    const detected: RecurringSubscription[] = [];
+
+    for (const [key, txs] of groups.entries()) {
+        const sorted = [...txs].sort((a, b) => b.date.localeCompare(a.date));
+        const latest = sorted[0];
+        const distinctMonths = new Set(sorted.map((t) => t.date.slice(0, 7)));
+
+        const amounts = sorted.map((t) => Number(t.amount));
+        const avgAmount = amounts.reduce((s, v) => s + v, 0) / amounts.length;
+        const maxDeviation = Math.max(...amounts.map((v) => Math.abs(v - avgAmount)));
+
+        // Consistente se a variação entre meses for <= 25% ou <= R$ 15
+        const isConsistentAmount =
+            maxDeviation <= Math.max(15, avgAmount * 0.25);
+
+        const isKnownService = KNOWN_SUBSCRIPTION_KEYWORDS.some((kw) =>
+            normalizeForMatch(latest.title).includes(kw)
+        );
+
+        const chargedThisMonth = currentMonthPrefix
+            ? sorted.some((t) => t.date.startsWith(currentMonthPrefix))
+            : true;
+
+        const isConfirmedMultiMonth = distinctMonths.size >= 2 && isConsistentAmount;
+
+        if (isConfirmedMultiMonth || (chargedThisMonth && (isKnownService || latest.category === 'bills'))) {
+            const currentMonthTx = currentMonthPrefix
+                ? sorted.find((t) => t.date.startsWith(currentMonthPrefix))
+                : undefined;
+
+            detected.push({
+                key,
+                title: latest.title,
+                estimatedAmount: Number((currentMonthTx ? currentMonthTx.amount : avgAmount).toFixed(2)),
+                category: latest.category,
+                method: normalizePaymentMethod(latest.method),
+                monthsCount: distinctMonths.size,
+                lastDate: latest.date,
+                chargedThisMonth,
+                isConfirmedMultiMonth,
+                latestTx: currentMonthTx || latest,
+            });
+        }
+    }
+
+    return detected.sort((a, b) => {
+        if (a.isConfirmedMultiMonth !== b.isConfirmedMultiMonth) {
+            return a.isConfirmedMultiMonth ? -1 : 1;
+        }
+        return b.estimatedAmount - a.estimatedAmount;
+    });
 }
 
 export function computeFinanceMetrics(
@@ -427,7 +578,6 @@ export function computeFinanceMetrics(
         }
     }
 
-    // Card "Quitação": apenas informativo abaixo, NÃO entra na contagem do total consolidado
     const quitacaoTransactions = monthTransactions.filter(
         (t) => t.kind === 'invoice_payment'
     );
@@ -495,6 +645,20 @@ export function computeFinanceMetrics(
         })
         .sort((a, b) => b.amount - a.amount);
 
+    const recurringSubscriptions = detectRecurringSubscriptions(
+        transactions,
+        dateInfo.monthPrefix
+    );
+    const totalFixedMonthly = recurringSubscriptions.reduce(
+        (sum, item) => sum + item.estimatedAmount,
+        0
+    );
+    const fixedShareOfBudget =
+        config.monthlyBudget > 0
+            ? Math.min(100, (totalFixedMonthly / config.monthlyBudget) * 100)
+            : 0;
+    const freeAfterFixed = Math.max(0, config.monthlyBudget - totalFixedMonthly);
+
     return {
         monthTransactions,
         monthExpenses,
@@ -514,5 +678,9 @@ export function computeFinanceMetrics(
         bankCardsOnly,
         activeBanksCount,
         categoryBreakdown,
+        recurringSubscriptions,
+        totalFixedMonthly,
+        fixedShareOfBudget,
+        freeAfterFixed,
     };
 }

@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuthUser } from '@/lib/serverAuth';
 import { CategoryType, Transaction } from '@/types/finance';
-import { hasInstallmentPattern, normalizePaymentMethod } from '@/utils/financeHelpers';
+import {
+  hasInstallmentPattern,
+  matchUserCategoryRule,
+  normalizePaymentMethod,
+} from '@/utils/financeHelpers';
 
 export async function GET(req: NextRequest) {
   const user = await requireAuthUser(req);
@@ -54,11 +58,24 @@ export async function POST(req: NextRequest) {
   const body = await req.json();
   const items: Transaction[] = Array.isArray(body) ? body : [body];
 
+  const { data: rulesRows } = await supabaseAdmin
+      .from('finago_category_rules')
+      .select('keyword, category')
+      .eq('user_id', user.id);
+
+  const userRules = (rulesRows || []).map((r) => ({
+    keyword: r.keyword,
+    category: r.category as CategoryType,
+  }));
+
   const rows = items.map((t) => {
+    const ruleCat = matchUserCategoryRule(t.title, userRules);
     const resolvedCategory: CategoryType =
-        (!t.category || t.category === 'other') && hasInstallmentPattern(t.title)
-            ? 'installments'
-            : t.category || 'other';
+        (!t.category || t.category === 'other') && ruleCat
+            ? ruleCat
+            : (!t.category || t.category === 'other') && hasInstallmentPattern(t.title)
+                ? 'installments'
+                : t.category || 'other';
 
     return {
       id: t.id,

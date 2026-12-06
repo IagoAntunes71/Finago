@@ -6,7 +6,10 @@ import {
   PaymentMethod,
   TransactionKind,
 } from '@/types/finance';
-import { hasInstallmentPattern } from '@/utils/financeHelpers';
+import {
+  hasInstallmentPattern,
+  matchUserCategoryRule,
+} from '@/utils/financeHelpers';
 
 const PLUGGY_BASE_URL = 'https://api.pluggy.ai';
 
@@ -134,8 +137,14 @@ export function resolveInstitutionName(
 
 function inferCategory(
     title: string,
+    userRules: Array<{ keyword: string; category: CategoryType }>,
     creditCardMetadata?: PluggyRawTransaction['creditCardMetadata']
 ): CategoryType {
+  // 1. Regras aprendidas do próprio usuário têm prioridade máxima
+  const matchedRule = matchUserCategoryRule(title, userRules);
+  if (matchedRule) return matchedRule;
+
+  // 2. Identificação automática de compras parceladas (ex: 4/10)
   if (
       hasInstallmentPattern(title) ||
       (creditCardMetadata?.totalInstallments && Number(creditCardMetadata.totalInstallments) > 1)
@@ -217,17 +226,36 @@ export async function getPluggyApiKey(): Promise<string> {
   return data.apiKey;
 }
 
-export async function createPluggyConnectToken(itemId?: string): Promise<string> {
+export async function createPluggyConnectToken(
+    itemId?: string,
+    webhookUrl?: string
+): Promise<string> {
   const apiKey = await getPluggyApiKey();
 
-  const res = await fetch(`${PLUGGY_BASE_URL}/connect_token`, {
+  const payloadWithWebhook: Record<string, unknown> = {
+    ...(itemId ? { itemId } : {}),
+    ...(webhookUrl ? { options: { webhookUrl } } : {}),
+  };
+
+  let res = await fetch(`${PLUGGY_BASE_URL}/connect_token`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'X-API-KEY': apiKey,
     },
-    body: JSON.stringify(itemId ? { itemId } : {}),
+    body: JSON.stringify(payloadWithWebhook),
   });
+
+  if (!res.ok && webhookUrl) {
+    res = await fetch(`${PLUGGY_BASE_URL}/connect_token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-API-KEY': apiKey,
+      },
+      body: JSON.stringify(itemId ? { itemId } : {}),
+    });
+  }
 
   if (!res.ok) {
     throw new Error(`Erro ao gerar Connect Token (${res.status})`);
@@ -405,6 +433,18 @@ export async function syncPluggyItem(
     }
   }
 
+  let userRules: Array<{ keyword: string; category: CategoryType }> = [];
+  if (resolvedUserId) {
+    const { data: rulesRows } = await supabaseAdmin
+        .from('finago_category_rules')
+        .select('keyword, category')
+        .eq('user_id', resolvedUserId);
+    userRules = (rulesRows || []).map((r) => ({
+      keyword: r.keyword,
+      category: r.category as CategoryType,
+    }));
+  }
+
   const itemRes = await fetch(`${PLUGGY_BASE_URL}/items/${itemId}`, { headers });
   const itemData = itemRes.ok ? await itemRes.json() : null;
   const connectorName = itemData?.connector?.name || fallbackConnectorName;
@@ -523,9 +563,7 @@ export async function syncPluggyItem(
   }
   const { data: existingRows } = await existingQuery;
 
-  const existingById = new Map(
-      (existingRows || []).map((r) => [r.id, r])
-  );
+  const existingById = new Map((existingRows || []).map((r) => [r.id, r]));
   const manualCandidates = (existingRows || []).filter((r) => !r.id.startsWith('pluggy-'));
   const claimedManualIds = new Set<string>();
   const existingInvoicePayments = (existingRows || []).filter((r) => r.kind === 'invoice_payment');
@@ -678,7 +716,7 @@ export async function syncPluggyItem(
         }
       }
 
-      const inferredCat = inferCategory(cleanTitle, tx.creditCardMetadata);
+      const inferredCat = inferCategory(cleanTitle, userRules, tx.creditCardMetadata);
       const preservedCat =
           existingRow?.category && existingRow.category !== 'other'
               ? (existingRow.category as CategoryType)

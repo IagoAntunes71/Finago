@@ -8,6 +8,7 @@ import { Home, BarChart2, Plus, CreditCard, User, RefreshCw } from 'lucide-react
 import {
   BankConnection,
   BudgetConfig,
+  CategoryRule,
   CategoryType,
   PaymentMethod,
   Transaction,
@@ -15,6 +16,7 @@ import {
 } from '@/types/finance';
 import { formatBRL, parseBankStatement } from '@/utils/parsers';
 import {
+  CATEGORY_META,
   computeFinanceMetrics,
   DateInfo,
   DEFAULT_CONFIG,
@@ -22,6 +24,7 @@ import {
   getCurrentTimeBR,
   getTodayISO,
   INITIAL_DATE_INFO,
+  normalizeForMatch,
 } from '@/utils/financeHelpers';
 import { getSupabaseBrowser } from '@/lib/supabase';
 import {
@@ -51,6 +54,7 @@ export default function FinagoApp() {
   const [activeTab, setActiveTab] = useState<'inicio' | 'resumo' | 'cartoes' | 'perfil'>('inicio');
   const [config, setConfig] = useState<BudgetConfig>(DEFAULT_CONFIG);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [categoryRules, setCategoryRules] = useState<CategoryRule[]>([]);
   const [listFilter, setListFilter] = useState<'month' | 'today'>('month');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<CategoryType | null>(null);
   const [expandedCardKey, setExpandedCardKey] = useState<string | null>(null);
@@ -60,9 +64,9 @@ export default function FinagoApp() {
   const [savingConfig, setSavingConfig] = useState(false);
   const [dateInfo, setDateInfo] = useState<DateInfo>(INITIAL_DATE_INFO);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [profileSection, setProfileSection] = useState<'menu' | 'banks' | 'limits' | 'account'>(
-      'menu'
-  );
+  const [profileSection, setProfileSection] = useState<
+      'menu' | 'banks' | 'rules' | 'limits' | 'account'
+  >('menu');
 
   // Open Finance (Pluggy)
   const [connectToken, setConnectToken] = useState<string | null>(null);
@@ -103,7 +107,6 @@ export default function FinagoApp() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Monitora sessão Supabase Auth
   useEffect(() => {
     const supabase = getSupabaseBrowser();
 
@@ -127,10 +130,11 @@ export default function FinagoApp() {
     setSyncing(true);
     try {
       const headers = authHeaders();
-      const [txRes, cfgRes, connRes] = await Promise.all([
+      const [txRes, cfgRes, connRes, rulesRes] = await Promise.all([
         fetch('/api/transactions', { headers }),
         fetch('/api/config', { headers }),
         fetch('/api/open-finance/sync?onlyList=1', { headers }),
+        fetch('/api/category-rules', { headers }),
       ]);
 
       if (txRes.ok) {
@@ -155,6 +159,10 @@ export default function FinagoApp() {
         const connData = await connRes.json();
         setConnections(connData.connections || []);
       }
+      if (rulesRes.ok) {
+        const rulesData = await rulesRes.json();
+        setCategoryRules(rulesData.rules || []);
+      }
     } catch {
       // Mantém estado atual offline
     } finally {
@@ -162,7 +170,6 @@ export default function FinagoApp() {
     }
   }, [session?.access_token, session?.user?.id, authHeaders]);
 
-  // Relógio em tempo real para saudação e data
   useEffect(() => {
     const refreshClock = () => setDateInfo(getBrazilDateInfo(new Date()));
     refreshClock();
@@ -197,6 +204,7 @@ export default function FinagoApp() {
     await supabase.auth.signOut();
     setTransactions([]);
     setConnections([]);
+    setCategoryRules([]);
     setConfig(DEFAULT_CONFIG);
     setActiveTab('inicio');
   }
@@ -325,9 +333,21 @@ export default function FinagoApp() {
     );
   }
 
-  async function handleUpdateTransactionCategory(tx: Transaction, newCategory: CategoryType) {
+  async function handleUpdateTransactionCategory(
+      tx: Transaction,
+      newCategory: CategoryType,
+      ruleKeyword?: string
+  ) {
+    const normKw = ruleKeyword ? normalizeForMatch(ruleKeyword) : '';
+
     setTransactions((prev) =>
-        prev.map((item) => (item.id === tx.id ? { ...item, category: newCategory } : item))
+        prev.map((item) => {
+          if (item.id === tx.id) return { ...item, category: newCategory };
+          if (normKw && normalizeForMatch(item.title).includes(normKw)) {
+            return { ...item, category: newCategory };
+          }
+          return item;
+        })
     );
     setEditingTx(null);
 
@@ -337,7 +357,41 @@ export default function FinagoApp() {
       body: JSON.stringify({ id: tx.id, category: newCategory }),
     });
 
+    if (normKw.length >= 2) {
+      const ruleRes = await fetch('/api/category-rules', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ keyword: normKw, category: newCategory }),
+      });
+      if (ruleRes.ok) {
+        const ruleData = await ruleRes.json();
+        if (ruleData.rules) setCategoryRules(ruleData.rules);
+        pushToast(
+            `Regra salva: "${normKw}"`,
+            `Sempre classificado em ${CATEGORY_META[newCategory].label}`,
+            'success'
+        );
+        return;
+      }
+    }
+
     pushToast('Categoria atualizada', `${tx.title} atualizado`, 'success');
+  }
+
+  async function handleDeleteCategoryRule(id: string, keyword: string) {
+    setCategoryRules((prev) => prev.filter((r) => r.id !== id));
+    await fetch(`/api/category-rules?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    pushToast('Regra removida', `"${keyword}" excluída`, 'info');
+  }
+
+  function handleCopyWebhookUrl() {
+    if (typeof window === 'undefined') return;
+    const url = `${window.location.origin}/api/open-finance/webhook`;
+    navigator.clipboard?.writeText(url);
+    pushToast('URL do Webhook copiada', url, 'success');
   }
 
   async function handleDeleteTransaction(id: string) {
@@ -403,13 +457,13 @@ export default function FinagoApp() {
       const content = String(event.target?.result || '');
       const imported = parseBankStatement(content, file.name);
       if (imported.length > 0) {
-        setTransactions((prev) => [...imported, ...prev]);
         setIsModalOpen(false);
         await fetch('/api/transactions', {
           method: 'POST',
           headers: authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(imported),
         });
+        await syncFromCloud();
         pushToast('Extrato importado', `${imported.length} lançamentos salvos na nuvem.`, 'success');
       } else {
         pushToast('Arquivo não reconhecido', 'Envie um extrato válido em formato CSV ou OFX.', 'error');
@@ -551,6 +605,7 @@ export default function FinagoApp() {
                     config={config}
                     setConfig={setConfig}
                     connections={connections}
+                    categoryRules={categoryRules}
                     activeBanksCount={metrics.activeBanksCount}
                     profileSection={profileSection}
                     setProfileSection={setProfileSection}
@@ -561,6 +616,8 @@ export default function FinagoApp() {
                     onOpenPluggyConnect={handleOpenPluggyConnect}
                     onSyncAllBanks={handleSyncAllBanks}
                     onRemoveConnection={handleRemoveConnection}
+                    onDeleteCategoryRule={handleDeleteCategoryRule}
+                    onCopyWebhookUrl={handleCopyWebhookUrl}
                     onFileImport={handleFileImport}
                     onSyncCloud={syncFromCloud}
                     onSignOut={handleSignOut}
@@ -682,6 +739,7 @@ export default function FinagoApp() {
             onSubmit={handleAddTransaction}
             onFileImport={handleFileImport}
             selectableBankNames={selectableBankNames}
+            categoryRules={categoryRules}
             kind={kind}
             setKind={setKind}
             selectedBankLabel={selectedBankLabel}
