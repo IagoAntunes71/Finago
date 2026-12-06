@@ -54,7 +54,7 @@ export default function FinagoApp() {
   const [authReady, setAuthReady] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'inicio' | 'resumo' | 'cartoes' | 'perfil'>('inicio');
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => getTodayISO().slice(0, 7));
+  const [selectedMonth, setSelectedMonth] = useState<string>('');
   const [config, setConfig] = useState<BudgetConfig>(DEFAULT_CONFIG);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categoryRules, setCategoryRules] = useState<CategoryRule[]>([]);
@@ -66,9 +66,7 @@ export default function FinagoApp() {
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [syncing, setSyncing] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
-  const [dateInfo, setDateInfo] = useState<DateInfo>(() =>
-      getBrazilDateInfo(new Date(), getTodayISO().slice(0, 7))
-  );
+  const [dateInfo, setDateInfo] = useState<DateInfo>(INITIAL_DATE_INFO);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [profileSection, setProfileSection] = useState<
       'menu' | 'banks' | 'rules' | 'limits' | 'account'
@@ -250,7 +248,13 @@ export default function FinagoApp() {
   }, [authorizedFetch, session?.user?.id, pushToast]);
 
   useEffect(() => {
-    const refreshClock = () => setDateInfo(getBrazilDateInfo(new Date(), selectedMonth));
+    const refreshClock = () => {
+      const info = getBrazilDateInfo(new Date(), selectedMonth || undefined);
+      setDateInfo(info);
+      if (!selectedMonth && info.currentMonthPrefix) {
+        setSelectedMonth(info.currentMonthPrefix);
+      }
+    };
     refreshClock();
 
     const interval = setInterval(refreshClock, 30_000);
