@@ -179,6 +179,11 @@ export function BanksTab({
                             const isNubank = bank.bankName.toLowerCase() === 'nubank';
                             const isMercadoPago = bank.bankName.toLowerCase() === 'mercado pago';
                             const isQuitacao = Boolean(bank.isQuitacaoCard);
+                            const missingOpenFeed =
+                                !isQuitacao &&
+                                bank.invoiceAmount === 0 &&
+                                (bank.rawBillsCount ?? 0) === 0 &&
+                                (bank.rawTxCount ?? 0) === 0;
 
                             return (
                                 <motion.div
@@ -231,7 +236,9 @@ export function BanksTab({
                                                                 : 'pagamentos registrados'
                                                         }`
                                                         : bank.dueDate === 'Em aberto'
-                                                            ? 'Fatura do mês · Em aberto'
+                                                            ? `Fatura do mês · Em aberto${
+                                                                bank.closeDate ? ` · Fecha ${bank.closeDate}` : ''
+                                                            }`
                                                             : `Fatura do mês · Vence ${bank.dueDate}`}
                                                 </p>
                                             </div>
@@ -275,6 +282,14 @@ export function BanksTab({
                                                     <span>Disp.: {formatBRL(bank.availableLimit, false)}</span>
                                                 )}
                                             </div>
+                                            {missingOpenFeed && (
+                                                <p className="mt-2 rounded-lg border border-white/[0.06] bg-white/[0.03] px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#9CA8A0]">
+                                                    O banco ainda não enviou os lançamentos da fatura aberta via Open Finance
+                                                    {bank.closeDate ? ` (fechamento em ${bank.closeDate})` : ''}. Você pode
+                                                    anotar no <strong className="text-[#F5F7F5]">+</strong> ou importar o
+                                                    extrato CSV/OFX.
+                                                </p>
+                                            )}
                                         </div>
                                     )}
 

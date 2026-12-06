@@ -40,6 +40,7 @@ interface PluggyRawTransaction {
   date?: string;
   description?: string;
   type?: string;
+  status?: string;
   creditCardMetadata?: {
     billId?: string | null;
     installmentNumber?: number | null;
@@ -267,7 +268,6 @@ export async function discoverPluggyItems(): Promise<void> {
 
 async function fetchAccountTransactions(
     accountId: string,
-    fromDate: string,
     headers: Record<string, string>
 ): Promise<PluggyRawTransaction[]> {
   const allTxs: PluggyRawTransaction[] = [];
@@ -275,17 +275,10 @@ async function fetchAccountTransactions(
   let totalPages = 1;
 
   while (page <= totalPages && page <= 5) {
-    let res = await fetch(
-        `${PLUGGY_BASE_URL}/transactions?accountId=${accountId}&from=${fromDate}&pageSize=100&page=${page}`,
+    const res = await fetch(
+        `${PLUGGY_BASE_URL}/transactions?accountId=${accountId}&pageSize=100&page=${page}`,
         { headers }
     );
-
-    if (!res.ok && page === 1) {
-      res = await fetch(
-          `${PLUGGY_BASE_URL}/transactions?accountId=${accountId}&pageSize=100&page=${page}`,
-          { headers }
-      );
-    }
 
     if (!res.ok) break;
 
@@ -311,6 +304,7 @@ async function fetchCurrentCycleBill(
   openBillDueDate: string | null;
   pastBillIds: string[];
   latestPastDueISO: string | null;
+  billsCount: number;
 }> {
   try {
     const billsRes = await fetch(`${PLUGGY_BASE_URL}/bills?accountId=${accountId}`, {
@@ -323,6 +317,7 @@ async function fetchCurrentCycleBill(
         openBillDueDate: null,
         pastBillIds: [],
         latestPastDueISO: null,
+        billsCount: 0,
       };
     }
 
@@ -338,6 +333,7 @@ async function fetchCurrentCycleBill(
         openBillDueDate: null,
         pastBillIds: [],
         latestPastDueISO: null,
+        billsCount: 0,
       };
     }
 
@@ -370,6 +366,7 @@ async function fetchCurrentCycleBill(
         openBillDueDate: null,
         pastBillIds,
         latestPastDueISO,
+        billsCount: bills.length,
       };
     }
 
@@ -396,6 +393,7 @@ async function fetchCurrentCycleBill(
       openBillDueDate: formatPluggyShortDate(currentBill.dueDate),
       pastBillIds,
       latestPastDueISO,
+      billsCount: bills.length,
     };
   } catch {
     return {
@@ -404,6 +402,7 @@ async function fetchCurrentCycleBill(
       openBillDueDate: null,
       pastBillIds: [],
       latestPastDueISO: null,
+      billsCount: 0,
     };
   }
 }
@@ -459,6 +458,7 @@ export async function syncPluggyItem(
     openBillAmount: number | null;
     openBillId: string | null;
     openBillDueDate: string | null;
+    billsCount: number;
   }> = [];
 
   for (const acc of creditAccounts) {
@@ -473,6 +473,7 @@ export async function syncPluggyItem(
       openBillDueDate,
       pastBillIds,
       latestPastDueISO,
+      billsCount,
     } = await fetchCurrentCycleBill(
         acc.id,
         acc.creditData?.balanceDueDate,
@@ -514,6 +515,7 @@ export async function syncPluggyItem(
       openBillAmount,
       openBillId,
       openBillDueDate,
+      billsCount,
     });
   }
 
@@ -539,6 +541,7 @@ export async function syncPluggyItem(
   }).format(fromDateObj);
 
   const openCycleSumByAccountId = new Map<string, number>();
+  const rawTxCountByAccountId = new Map<string, number>();
 
   const rowsToUpsert: Array<{
     id: string;
@@ -560,11 +563,14 @@ export async function syncPluggyItem(
         acc.marketingName
     );
     const billMeta = billMetaByAccountId.get(acc.id);
-    const pluggyTxs = await fetchAccountTransactions(acc.id, fromDate, headers);
+    const pluggyTxs = await fetchAccountTransactions(acc.id, headers);
+    rawTxCountByAccountId.set(acc.id, pluggyTxs.length);
 
     let cardOpenCycleSum = 0;
 
     for (const tx of pluggyTxs) {
+      if (String(tx.status || '').toUpperCase() === 'CANCELLED') continue;
+
       const pluggyTxId = `pluggy-${tx.id}`;
       const absAmount = Math.abs(Number(tx.amount || 0));
       if (absAmount <= 0) continue;
@@ -695,9 +701,10 @@ export async function syncPluggyItem(
   }
 
   const creditCards: BankCreditCard[] = creditCardsDraft.map(
-      ({ acc, bankLabel, openBillAmount, openBillId, openBillDueDate }) => {
+      ({ acc, bankLabel, openBillAmount, openBillId, openBillDueDate, billsCount }) => {
         const rawBalance = Math.abs(Number(acc.balance || 0));
         const openCycleAmount = openCycleSumByAccountId.get(acc.id) ?? 0;
+        const rawTxCount = rawTxCountByAccountId.get(acc.id) ?? 0;
 
         const rawDueISO = acc.creditData?.balanceDueDate
             ? String(acc.creditData.balanceDueDate).slice(0, 10)
@@ -716,6 +723,8 @@ export async function syncPluggyItem(
           openBillAmount,
           openBillId,
           openCycleAmount,
+          rawBillsCount: billsCount,
+          rawTxCount,
           creditLimit:
               acc.creditData?.creditLimit != null ? Number(acc.creditData.creditLimit) : null,
           availableCreditLimit:

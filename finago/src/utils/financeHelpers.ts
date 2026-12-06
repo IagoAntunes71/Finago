@@ -36,6 +36,9 @@ export interface BankInvoiceSummary {
     creditLimit: number | null;
     availableLimit: number | null;
     dueDate: string;
+    closeDate: string | null;
+    rawBillsCount?: number;
+    rawTxCount?: number;
     isQuitacaoCard?: boolean;
     cardTransactions: Transaction[];
 }
@@ -324,6 +327,9 @@ export function computeFinanceMetrics(
                     availableLimit:
                         card.availableCreditLimit != null ? Number(card.availableCreditLimit) : null,
                     dueDate: card.dueDate || 'Em aberto',
+                    closeDate: card.closeDate || null,
+                    rawBillsCount: card.rawBillsCount,
+                    rawTxCount: card.rawTxCount,
                     cardTransactions: cardTxs,
                 });
             }
@@ -351,6 +357,7 @@ export function computeFinanceMetrics(
                 creditLimit: null,
                 availableLimit: null,
                 dueDate: config.invoiceDueDate,
+                closeDate: null,
                 cardTransactions: connTxs,
             });
         }
@@ -373,6 +380,7 @@ export function computeFinanceMetrics(
             creditLimit: null,
             availableLimit: null,
             dueDate: config.invoiceDueDate,
+            closeDate: null,
             isQuitacaoCard: true,
             cardTransactions: quitacaoTransactions,
         });
