@@ -9,6 +9,7 @@ import {
   BankConnection,
   BudgetConfig,
   CategoryRule,
+  CategorySubbudget,
   CategoryType,
   PaymentMethod,
   Transaction,
@@ -22,6 +23,7 @@ import {
   DEFAULT_CONFIG,
   getBrazilDateInfo,
   getCurrentTimeBR,
+  getPreviousMonthPrefix,
   getTodayISO,
   INITIAL_DATE_INFO,
   normalizeForMatch,
@@ -52,9 +54,11 @@ export default function FinagoApp() {
   const [authReady, setAuthReady] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'inicio' | 'resumo' | 'cartoes' | 'perfil'>('inicio');
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getTodayISO().slice(0, 7));
   const [config, setConfig] = useState<BudgetConfig>(DEFAULT_CONFIG);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categoryRules, setCategoryRules] = useState<CategoryRule[]>([]);
+  const [subbudgets, setSubbudgets] = useState<CategorySubbudget[]>([]);
   const [listFilter, setListFilter] = useState<'month' | 'today'>('month');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<CategoryType | null>(null);
   const [expandedCardKey, setExpandedCardKey] = useState<string | null>(null);
@@ -62,7 +66,9 @@ export default function FinagoApp() {
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [syncing, setSyncing] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
-  const [dateInfo, setDateInfo] = useState<DateInfo>(INITIAL_DATE_INFO);
+  const [dateInfo, setDateInfo] = useState<DateInfo>(() =>
+      getBrazilDateInfo(new Date(), getTodayISO().slice(0, 7))
+  );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [profileSection, setProfileSection] = useState<
       'menu' | 'banks' | 'rules' | 'limits' | 'account'
@@ -99,7 +105,6 @@ export default function FinagoApp() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Obtém sempre um token válido (renovando automaticamente se estiver expirado)
   const getValidAccessToken = useCallback(
       async (forceRefresh = false): Promise<string | null> => {
         const supabase = getSupabaseBrowser();
@@ -127,7 +132,6 @@ export default function FinagoApp() {
       []
   );
 
-  // Fetch autenticado com tentativa automática de renovação se retornar 401
   const authorizedFetch = useCallback(
       async (url: string, init?: RequestInit): Promise<Response> => {
         let token = await getValidAccessToken(false);
@@ -186,11 +190,12 @@ export default function FinagoApp() {
   const syncFromCloud = useCallback(async () => {
     setSyncing(true);
     try {
-      const [txRes, cfgRes, connRes, rulesRes] = await Promise.all([
+      const [txRes, cfgRes, connRes, rulesRes, subRes] = await Promise.all([
         authorizedFetch('/api/transactions'),
         authorizedFetch('/api/config'),
         authorizedFetch('/api/open-finance/sync?onlyList=1'),
         authorizedFetch('/api/category-rules'),
+        authorizedFetch('/api/category-subbudgets'),
       ]);
 
       if (
@@ -219,6 +224,7 @@ export default function FinagoApp() {
                   ? window.localStorage.getItem(avatarKey) || undefined
                   : undefined;
           setConfig({
+            ...DEFAULT_CONFIG,
             ...cfgData.config,
             avatarUrl: cfgData.config.avatarUrl || localAvatar,
           });
@@ -232,6 +238,10 @@ export default function FinagoApp() {
         const rulesData = await rulesRes.json();
         setCategoryRules(rulesData.rules || []);
       }
+      if (subRes.ok) {
+        const subData = await subRes.json();
+        setSubbudgets(subData.subbudgets || []);
+      }
     } catch {
       // Mantém estado atual offline
     } finally {
@@ -240,7 +250,7 @@ export default function FinagoApp() {
   }, [authorizedFetch, session?.user?.id, pushToast]);
 
   useEffect(() => {
-    const refreshClock = () => setDateInfo(getBrazilDateInfo(new Date()));
+    const refreshClock = () => setDateInfo(getBrazilDateInfo(new Date(), selectedMonth));
     refreshClock();
 
     const interval = setInterval(refreshClock, 30_000);
@@ -258,7 +268,7 @@ export default function FinagoApp() {
       window.removeEventListener('focus', refreshClock);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [session, syncFromCloud]);
+  }, [session, syncFromCloud, selectedMonth]);
 
   useEffect(() => {
     if (session) {
@@ -267,8 +277,8 @@ export default function FinagoApp() {
   }, [session, syncFromCloud]);
 
   const metrics = useMemo(
-      () => computeFinanceMetrics(transactions, config, dateInfo, connections),
-      [transactions, config, dateInfo, connections]
+      () => computeFinanceMetrics(transactions, config, dateInfo || INITIAL_DATE_INFO, connections, subbudgets),
+      [transactions, config, dateInfo, connections, subbudgets]
   );
 
   async function handleSignOut() {
@@ -278,6 +288,7 @@ export default function FinagoApp() {
     setTransactions([]);
     setConnections([]);
     setCategoryRules([]);
+    setSubbudgets([]);
     setConfig(DEFAULT_CONFIG);
     setActiveTab('inicio');
   }
@@ -377,6 +388,13 @@ export default function FinagoApp() {
         (b) => b.bankName.toLowerCase() === selectedBankLabel.toLowerCase()
     );
 
+    const todayISO = dateInfo.todayISO || getTodayISO();
+    const txDate =
+        dateInfo.monthPrefix && !todayISO.startsWith(dateInfo.monthPrefix)
+            ? `${dateInfo.monthPrefix}-01`
+            : todayISO;
+    const isFutureForecast = txDate > todayISO;
+
     const newTx: Transaction = {
       id: `finago-${Date.now()}`,
       title: title.trim(),
@@ -384,10 +402,12 @@ export default function FinagoApp() {
       method,
       kind,
       category,
-      date: dateInfo.todayISO || getTodayISO(),
+      date: txDate,
       time: getCurrentTimeBR(),
       bankName: selectedBankLabel || undefined,
       itemId: matchedCard ? matchedCard.itemId : undefined,
+      accountType: method === 'Crédito' ? 'CREDIT' : 'CHECKING',
+      isFutureForecast,
     };
 
     setTransactions((prev) => [newTx, ...prev]);
@@ -462,6 +482,86 @@ export default function FinagoApp() {
     pushToast('Regra removida', `"${keyword}" excluída`, 'info');
   }
 
+  async function handleSaveSubbudget(cat: CategoryType, limitAmount: number) {
+    const comp = dateInfo.monthPrefix || dateInfo.currentMonthPrefix;
+    const res = await authorizedFetch('/api/category-subbudgets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ competencia: comp, category: cat, limitAmount }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      pushToast('Erro ao salvar subteto', data.error || 'Tente novamente.', 'error');
+      return;
+    }
+    if (Array.isArray(data.subbudgets)) {
+      setSubbudgets(data.subbudgets);
+    } else {
+      setSubbudgets((prev) => {
+        const filtered = prev.filter((s) => !(s.competencia === comp && s.category === cat));
+        return [...filtered, { competencia: comp, category: cat, limitAmount }];
+      });
+    }
+    pushToast(
+        `Subteto de ${CATEGORY_META[cat].label}`,
+        `${formatBRL(limitAmount)} em ${dateInfo.monthLabel} ${dateInfo.yearLabel}`,
+        'success'
+    );
+  }
+
+  async function handleDeleteSubbudget(cat: CategoryType) {
+    const comp = dateInfo.monthPrefix || dateInfo.currentMonthPrefix;
+    setSubbudgets((prev) => prev.filter((s) => !(s.competencia === comp && s.category === cat)));
+    const res = await authorizedFetch(
+        `/api/category-subbudgets?competencia=${encodeURIComponent(comp)}&category=${encodeURIComponent(cat)}`,
+        { method: 'DELETE' }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (Array.isArray(data.subbudgets)) {
+      setSubbudgets(data.subbudgets);
+    }
+    pushToast('Subteto removido', `${CATEGORY_META[cat].label} sem limite específico`, 'info');
+  }
+
+  async function handleCopyPreviousSubbudgets() {
+    const targetComp = dateInfo.monthPrefix || dateInfo.currentMonthPrefix;
+    const prevComp = getPreviousMonthPrefix(targetComp);
+    const prevItems = subbudgets.filter((s) => s.competencia === prevComp && s.limitAmount > 0);
+    const existingTargetCats = new Set(
+        subbudgets.filter((s) => s.competencia === targetComp).map((s) => s.category)
+    );
+
+    const toCopy = prevItems.filter((s) => !existingTargetCats.has(s.category));
+    if (toCopy.length === 0) {
+      pushToast('Nada para copiar', 'Todos os subtetos do mês anterior já existem neste mês.', 'info');
+      return;
+    }
+
+    for (const item of toCopy) {
+      await authorizedFetch('/api/category-subbudgets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          competencia: targetComp,
+          category: item.category,
+          limitAmount: item.limitAmount,
+        }),
+      });
+    }
+
+    const res = await authorizedFetch('/api/category-subbudgets');
+    if (res.ok) {
+      const subData = await res.json();
+      setSubbudgets(subData.subbudgets || []);
+    }
+
+    pushToast(
+        'Subtetos copiados',
+        `${toCopy.length} limite(s) copiado(s) de ${prevComp}`,
+        'success'
+    );
+  }
+
   function handleCopyWebhookUrl() {
     if (typeof window === 'undefined') return;
     const url = `${window.location.origin}/api/open-finance/webhook`;
@@ -481,14 +581,29 @@ export default function FinagoApp() {
     pushToast('Lançamento excluído', removed?.title, 'info');
   }
 
-  async function persistConfig(nextConfig: BudgetConfig, feedbackTitle: string, feedbackSub?: string) {
+  async function persistConfig(
+      nextConfig: BudgetConfig,
+      feedbackTitle: string,
+      feedbackSub?: string,
+      targetCompetencia?: string
+  ) {
     setSavingConfig(true);
     try {
-      await authorizedFetch('/api/config', {
+      const comp = targetCompetencia || dateInfo.monthPrefix || dateInfo.currentMonthPrefix;
+      const res = await authorizedFetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(nextConfig),
+        body: JSON.stringify({
+          ...nextConfig,
+          targetCompetencia: comp,
+        }),
       });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (data?.budgetHistory) {
+          setConfig((prev) => ({ ...prev, budgetHistory: data.budgetHistory }));
+        }
+      }
       pushToast(feedbackTitle, feedbackSub, 'success');
     } finally {
       setSavingConfig(false);
@@ -497,11 +612,22 @@ export default function FinagoApp() {
 
   async function handleSaveConfig(e: React.FormEvent) {
     e.preventDefault();
+    const targetComp = dateInfo.monthPrefix || dateInfo.currentMonthPrefix;
+    const updatedHistory: Record<string, number> = {
+      ...(config.budgetHistory || {}),
+      [targetComp]: Number(config.monthlyBudget ?? DEFAULT_CONFIG.monthlyBudget),
+    };
+    const nextCfg: BudgetConfig = {
+      ...config,
+      budgetHistory: updatedHistory,
+    };
+    setConfig(nextCfg);
     setProfileSection('menu');
     await persistConfig(
-        config,
+        nextCfg,
         'Configurações salvas',
-        `${config.userName} · Teto de ${formatBRL(config.monthlyBudget, false)}`
+        `${nextCfg.userName} · Teto de ${formatBRL(nextCfg.monthlyBudget, false)} (${targetComp})`,
+        targetComp
     );
   }
 
@@ -572,7 +698,7 @@ export default function FinagoApp() {
 
         <main className="px-5 pt-7">
           {activeTab !== 'perfil' && (
-              <header className="mb-6 flex items-center justify-between">
+              <header className="mb-4 flex items-center justify-between">
                 <div>
                   <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-md border border-[#22C55E]/25 bg-[#22C55E]/10 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-widest text-[#22C55E]">
@@ -633,6 +759,7 @@ export default function FinagoApp() {
                     syncing={syncing}
                     listFilter={listFilter}
                     setListFilter={setListFilter}
+                    onSelectMonth={setSelectedMonth}
                     onOpenLimits={() => {
                       setProfileSection('limits');
                       setActiveTab('perfil');
@@ -648,9 +775,14 @@ export default function FinagoApp() {
                 <SummaryTab
                     dateInfo={dateInfo}
                     metrics={metrics}
+                    subbudgets={subbudgets}
                     selectedCategoryFilter={selectedCategoryFilter}
                     setSelectedCategoryFilter={setSelectedCategoryFilter}
+                    onSelectMonth={setSelectedMonth}
                     onSelectTx={(tx) => setEditingTx(tx)}
+                    onSaveSubbudget={handleSaveSubbudget}
+                    onDeleteSubbudget={handleDeleteSubbudget}
+                    onCopyPreviousSubbudgets={handleCopyPreviousSubbudgets}
                 />
             )}
 
@@ -661,6 +793,7 @@ export default function FinagoApp() {
                     syncingBanks={syncingBanks}
                     expandedCardKey={expandedCardKey}
                     setExpandedCardKey={setExpandedCardKey}
+                    onSelectMonth={setSelectedMonth}
                     onSyncAll={() => handleSyncAllBanks()}
                     onOpenQuitacao={(bankName, amount) => {
                       setKind('invoice_payment');

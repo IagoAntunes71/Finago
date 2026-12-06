@@ -560,7 +560,7 @@ export function ProfileTab({
                         </AnimatePresence>
                     </div>
 
-                    {/* 4. Limite & Fatura */}
+                    {/* 4. Limite & Fatura + Opção de Entradas, Saídas e Saldo */}
                     <div>
                         <button
                             type="button"
@@ -632,6 +632,28 @@ export function ProfileTab({
                                                 className="mt-1 w-full rounded-xl border border-white/[0.09] bg-[#131815] px-3 py-2.5 font-mono text-sm font-medium text-[#F4F6F4] outline-none focus:border-[#22C55E]"
                                             />
                                         </div>
+
+                                        <label className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-white/[0.07] bg-[#131815] p-3">
+                                            <div>
+                                                <p className="text-xs font-semibold text-[#F5F7F5]">
+                                                    Exibir Entradas, Saídas e Saldo do mês
+                                                </p>
+                                                <p className="mt-0.5 text-[10.5px] text-[#9CA8A0]">
+                                                    Mostra os movimentos efetivados de conta corrente ao lado do teto
+                                                </p>
+                                            </div>
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(config.showCashflowMetrics)}
+                                                onChange={(e) =>
+                                                    setConfig({
+                                                        ...config,
+                                                        showCashflowMetrics: e.target.checked,
+                                                    })
+                                                }
+                                                className="mt-0.5 h-4 w-4 accent-[#22C55E]"
+                                            />
+                                        </label>
 
                                         <button
                                             type="submit"

@@ -4,6 +4,8 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import {
     ArrowUpRight,
+    ArrowDownLeft,
+    Scale,
     Utensils,
     ShoppingBag,
     Receipt,
@@ -11,6 +13,7 @@ import {
     Layers,
     Package,
     SlidersHorizontal,
+    AlertTriangle,
 } from 'lucide-react';
 import { BudgetConfig, CategoryType, Transaction } from '@/types/finance';
 import { formatBRL } from '@/utils/parsers';
@@ -25,6 +28,7 @@ import {
     SPRING_GENTLE,
     SPRING_SNAPPY,
 } from './VisualPrimitives';
+import { MonthSelector } from './MonthSelector';
 
 type MetricsType = ReturnType<typeof computeFinanceMetrics>;
 
@@ -53,6 +57,7 @@ export function HomeTab({
                             syncing,
                             listFilter,
                             setListFilter,
+                            onSelectMonth,
                             onOpenLimits,
                             onOpenResumo,
                             onOpenCartoes,
@@ -64,6 +69,7 @@ export function HomeTab({
     syncing: boolean;
     listFilter: 'month' | 'today';
     setListFilter: (filter: 'month' | 'today') => void;
+    onSelectMonth: (monthPrefix: string) => void;
     onOpenLimits: () => void;
     onOpenResumo: () => void;
     onOpenCartoes: () => void;
@@ -87,6 +93,8 @@ export function HomeTab({
     const strokeDashoffset =
         circumference - (metrics.invoiceShareOfBudget / 100) * circumference;
 
+    const showCashflow = Boolean(config.showCashflowMetrics);
+
     return (
         <motion.div
             key="tab-inicio"
@@ -96,11 +104,24 @@ export function HomeTab({
             transition={SPRING_GENTLE}
             className="space-y-4"
         >
+            <MonthSelector dateInfo={dateInfo} onSelectMonth={onSelectMonth} />
+
+            {metrics.missingBudgetHistory && (
+                <div className="flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                    <span>
+                        Sem histórico de teto salvo para <strong>{dateInfo.monthLabel} {dateInfo.yearLabel}</strong>. Exibindo o teto atual ({formatBRL(metrics.effectiveBudget, false)}) como referência.
+                    </span>
+                </div>
+            )}
+
             {/* CARD PRINCIPAL DE ORÇAMENTO DISPONÍVEL */}
             <section className="finago-surface-1 relative overflow-hidden rounded-[26px] p-5">
                 <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-[#9CA8A0]">
-            Disponível até {dateInfo.lastDayLabel}
+            {dateInfo.isFutureMonth
+                ? `Previsto em ${dateInfo.monthLabel} ${dateInfo.yearLabel}`
+                : `Disponível até ${dateInfo.lastDayLabel}`}
           </span>
 
                     <div className="flex items-center gap-1.5">
@@ -116,7 +137,11 @@ export function HomeTab({
                       metrics.isOverPace ? 'bg-amber-400' : 'bg-[#22C55E]'
                   }`}
               />
-                {metrics.isOverPace ? 'Acima do ritmo' : 'No ritmo'}
+                {dateInfo.isFutureMonth
+                    ? 'Projeção'
+                    : metrics.isOverPace
+                        ? 'Acima do ritmo'
+                        : 'No ritmo'}
             </span>
 
                         <span className="rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#9CA8A0]">
@@ -126,8 +151,13 @@ export function HomeTab({
                     </div>
                 </div>
 
-                <div className="mt-2.5">
+                <div className="mt-2.5 flex items-baseline gap-2">
                     <SplitCurrencyTicker value={metrics.remainingBudget} size="hero" />
+                    {dateInfo.isFutureMonth && (
+                        <span className="rounded-md border border-sky-400/30 bg-sky-400/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
+                            Previsto
+                        </span>
+                    )}
                 </div>
 
                 <p className="mt-2 text-xs text-[#9CA8A0]">
@@ -135,8 +165,9 @@ export function HomeTab({
                     <strong className="font-mono font-semibold text-[#F5F7F5]">
                         {formatBRL(metrics.dailyAllowance, false)}/dia
                     </strong>{' '}
-                    nos próximos {dateInfo.remainingDays}{' '}
-                    {dateInfo.remainingDays === 1 ? 'dia' : 'dias'}
+                    {dateInfo.isCurrentMonth
+                        ? `nos próximos ${dateInfo.remainingDays} ${dateInfo.remainingDays === 1 ? 'dia' : 'dias'}`
+                        : `em ${dateInfo.lastDayOfMonth} dias`}
                 </p>
 
                 {/* Barra de consumo mensal com marcador de ritmo */}
@@ -154,15 +185,17 @@ export function HomeTab({
                         />
                     </div>
 
-                    <div
-                        style={{ left: `${metrics.idealPacePercent}%` }}
-                        className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#F5F7F5] bg-[#0B0E0C] shadow"
-                    />
+                    {!dateInfo.isFutureMonth && (
+                        <div
+                            style={{ left: `${metrics.idealPacePercent}%` }}
+                            className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#F5F7F5] bg-[#0B0E0C] shadow"
+                        />
+                    )}
                 </div>
 
                 <div className="mt-2.5 flex items-center justify-between font-mono text-[11px] text-[#9CA8A0]">
           <span>
-            Gasto:{' '}
+            {dateInfo.isFutureMonth ? 'Previsto:' : 'Gasto:'}{' '}
               <strong className="text-[#F5F7F5]">{formatBRL(metrics.totalSpent)}</strong>
           </span>
                     <button
@@ -170,12 +203,71 @@ export function HomeTab({
                         onClick={onOpenLimits}
                         className="hover:text-[#22C55E] hover:underline"
                     >
-                        Teto: {formatBRL(config.monthlyBudget, false)}
+                        Teto: {formatBRL(metrics.effectiveBudget, false)}
                     </button>
                 </div>
             </section>
 
-            {/* CARDS SECUNDÁRIOS: GASTO HOJE & CRÉDITO DO MÊS */}
+            {/* INDICADOR OPCIONAL DE ENTRADAS, SAÍDAS E SALDO DO MÊS */}
+            {showCashflow && (
+                <section className="finago-surface-1 space-y-3 rounded-[24px] p-4">
+                    <div className="flex items-center justify-between">
+                        <div>
+                            <h2 className="text-sm font-bold text-[#F5F7F5]">
+                                Fluxo de caixa · {dateInfo.monthLabel} {dateInfo.yearLabel}
+                            </h2>
+                            <p className="text-[11px] text-[#9CA8A0]">
+                                Saldo do mês: Entradas menos saídas no período
+                            </p>
+                        </div>
+                        <Scale className="h-4 w-4 text-[#22C55E]" />
+                    </div>
+
+                    {!metrics.hasCashflowActivity ? (
+                        <div className="rounded-2xl border border-white/[0.06] bg-[#1A211D] p-4 text-center text-xs text-[#6E7771]">
+                            Sem lançamentos efetivados em conta corrente neste período.
+                        </div>
+                    ) : (
+                        <div className="grid grid-cols-3 gap-2">
+                            <div className="rounded-2xl border border-[#22C55E]/25 bg-[#1A211D] p-3">
+                                <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#22C55E]">
+                                    <ArrowDownLeft className="h-3 w-3" />
+                                    Entradas
+                                </span>
+                                <p className="mt-1.5 font-mono text-xs font-bold tabular-nums text-[#22C55E]">
+                                    +{formatBRL(metrics.cashflowInflow)}
+                                </p>
+                            </div>
+
+                            <div className="rounded-2xl border border-rose-500/25 bg-[#1A211D] p-3">
+                                <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-rose-400">
+                                    <ArrowUpRight className="h-3 w-3" />
+                                    Saídas
+                                </span>
+                                <p className="mt-1.5 font-mono text-xs font-bold tabular-nums text-rose-300">
+                                    -{formatBRL(metrics.cashflowOutflow)}
+                                </p>
+                            </div>
+
+                            <div className="rounded-2xl border border-white/[0.09] bg-[#1A211D] p-3">
+                                <span className="block text-[10.5px] font-medium text-[#9CA8A0]">
+                                    Saldo do mês
+                                </span>
+                                <p
+                                    className={`mt-1.5 font-mono text-xs font-bold tabular-nums ${
+                                        metrics.cashflowBalance >= 0 ? 'text-[#22C55E]' : 'text-rose-400'
+                                    }`}
+                                >
+                                    {metrics.cashflowBalance >= 0 ? '+' : '-'}
+                                    {formatBRL(Math.abs(metrics.cashflowBalance))}
+                                </p>
+                            </div>
+                        </div>
+                    )}
+                </section>
+            )}
+
+            {/* CARDS SECUNDÁRIOS: GASTO HOJE / NO MÊS & CRÉDITO DO MÊS */}
             <section className="grid grid-cols-2 gap-3">
                 <motion.button
                     whileTap={{ scale: 0.97 }}
@@ -187,13 +279,16 @@ export function HomeTab({
                     <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9CA8A0]">
               <span className="h-2 w-2 rounded-full bg-[#F97316]" />
-              Gasto hoje
+                {dateInfo.isCurrentMonth ? 'Gasto hoje' : `Gastos de ${dateInfo.monthLabel.slice(0, 3)}`}
             </span>
                         <ArrowUpRight className="h-3.5 w-3.5 text-[#6E7771]" />
                     </div>
 
                     <div className="mt-2.5">
-                        <SplitCurrencyTicker value={metrics.spentToday} size="compact" />
+                        <SplitCurrencyTicker
+                            value={dateInfo.isCurrentMonth ? metrics.spentToday : metrics.totalSpent}
+                            size="compact"
+                        />
                     </div>
 
                     <div className="mt-3 flex items-end justify-between gap-2">
@@ -234,7 +329,7 @@ export function HomeTab({
                     <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9CA8A0]">
               <span className="h-2 w-2 rounded-full bg-[#38BDF8]" />
-              Crédito do mês
+                {dateInfo.isFutureMonth ? 'Crédito previsto' : 'Crédito do mês'}
             </span>
                         <ArrowUpRight className="h-3.5 w-3.5 text-[#6E7771]" />
                     </div>
@@ -278,7 +373,9 @@ export function HomeTab({
             <section className="finago-surface-1 rounded-[26px] p-5">
                 <div className="flex items-center justify-between">
                     <h2 className="text-base font-bold text-[#F5F7F5]">
-                        Gastos de {dateInfo.monthLabel}
+                        {dateInfo.isFutureMonth
+                            ? `Previstos de ${dateInfo.monthLabel} ${dateInfo.yearLabel}`
+                            : `Gastos de ${dateInfo.monthLabel} ${dateInfo.yearLabel}`}
                     </h2>
 
                     <div className="flex rounded-full border border-white/[0.08] bg-[#0F1411] p-0.5 text-[11px] font-semibold">
@@ -313,7 +410,9 @@ export function HomeTab({
                     </p>
                 ) : displayedTransactions.length === 0 ? (
                     <p className="py-8 text-center text-xs text-[#6E7771]">
-                        Nenhum gasto registrado neste período.
+                        {dateInfo.isFutureMonth
+                            ? 'Nenhum lançamento futuro registrado para este mês.'
+                            : 'Nenhum lançamento registrado neste período.'}
                     </p>
                 ) : (
                     <div className="mt-3 divide-y divide-white/[0.06]">
@@ -321,6 +420,7 @@ export function HomeTab({
                             const catMeta = CATEGORY_META[tx.category] || CATEGORY_META.other;
                             const methodLabel = normalizePaymentMethod(tx.method);
                             const isQuitacao = tx.kind === 'invoice_payment';
+                            const isIncome = tx.kind === 'income';
 
                             const methodBadgeStyle =
                                 methodLabel === 'Crédito'
@@ -354,9 +454,19 @@ export function HomeTab({
                           {methodLabel}
                         </span>
 
+                                                {tx.isFutureForecast && (
+                                                    <span className="rounded-md border border-sky-400/30 bg-sky-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                            Previsto
+                          </span>
+                                                )}
+
                                                 {isQuitacao ? (
                                                     <span className="rounded-md border border-[#22C55E]/30 bg-[#22C55E]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#22C55E]">
                             Quitação
+                          </span>
+                                                ) : isIncome ? (
+                                                    <span className="rounded-md border border-[#22C55E]/30 bg-[#22C55E]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#22C55E]">
+                            Entrada
                           </span>
                                                 ) : (
                                                     <span
@@ -376,10 +486,10 @@ export function HomeTab({
                                     <div className="flex shrink-0 items-center gap-2">
                     <span
                         className={`font-mono text-sm font-bold tabular-nums ${
-                            isQuitacao ? 'text-[#22C55E]' : 'text-[#F5F7F5]'
+                            isQuitacao || isIncome ? 'text-[#22C55E]' : 'text-[#F5F7F5]'
                         }`}
                     >
-                      {isQuitacao ? `+${formatBRL(tx.amount)}` : `-${formatBRL(tx.amount)}`}
+                      {isQuitacao || isIncome ? `+${formatBRL(tx.amount)}` : `-${formatBRL(tx.amount)}`}
                     </span>
                                         <SlidersHorizontal className="h-3.5 w-3.5 text-[#6E7771]" />
                                     </div>

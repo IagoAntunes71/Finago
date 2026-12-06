@@ -3,7 +3,8 @@ export type PaymentMethod = 'Crédito' | 'Pix' | 'Débito' | 'Dinheiro';
 export type TransactionKind =
     | 'expense'         // Entra no orçamento mensal do Finago
     | 'invoice_payment' // Quitação de fatura: registrada separadamente sem distorcer o total
-    | 'transfer';       // Transferência entre contas próprias: fora do total de despesas
+    | 'transfer'        // Transferência entre contas próprias: fora do total de despesas
+    | 'income';         // Entrada externa efetivada (ex: Pix recebido de terceiros)
 
 export type CategoryType =
     | 'food'
@@ -24,6 +25,10 @@ export interface Transaction {
     time: string; // HH:mm
     bankName?: string;
     itemId?: string;
+    accountType?: 'CHECKING' | 'CREDIT' | 'SAVINGS' | 'OTHER';
+    isFutureForecast?: boolean;
+    billId?: string;
+    billDueMonth?: string; // YYYY-MM
 }
 
 export interface CategoryRule {
@@ -31,6 +36,14 @@ export interface CategoryRule {
     keyword: string;
     category: CategoryType;
     createdAt?: string;
+}
+
+export interface CategorySubbudget {
+    id?: string;
+    competencia: string; // YYYY-MM
+    category: CategoryType;
+    limitAmount: number;
+    updatedAt?: string;
 }
 
 export interface RecurringSubscription {
@@ -52,6 +65,19 @@ export interface BudgetConfig {
     invoiceDueDate: string; // Ex: "5/12"
     initialInvoiceAmount: number;
     avatarUrl?: string;
+    showCashflowMetrics?: boolean;
+    budgetHistory?: Record<string, number>; // chave YYYY-MM -> teto daquela competência
+}
+
+export interface PastPaidBillSummary {
+    billId: string;
+    dueDateISO: string;
+    dueDateShort: string;
+    dueMonth: string; // YYYY-MM
+    originalAmount: number;
+    paidAmount: number;
+    status: 'QUITADA' | 'PARCIALMENTE_PAGA' | 'PENDENTE_CONFIRMACAO';
+    paymentConfirmed: boolean;
 }
 
 export interface BankCreditCard {
@@ -75,6 +101,10 @@ export interface BankCreditCard {
     closeDate: string | null;
     brand: string | null;
     level: string | null;
+    pastPaidBills?: PastPaidBillSummary[];
+    historyCoverageStartISO?: string | null;
+    historyCoverageEndISO?: string | null;
+    historyTruncated?: boolean;
 }
 
 export interface BankConnection {
@@ -83,4 +113,10 @@ export interface BankConnection {
     status: string;
     last_sync_at: string | null;
     credit_cards?: BankCreditCard[];
+    history_coverage?: {
+        oldestTxDate?: string | null;
+        newestTxDate?: string | null;
+        totalFetched?: number;
+        truncated?: boolean;
+    } | null;
 }

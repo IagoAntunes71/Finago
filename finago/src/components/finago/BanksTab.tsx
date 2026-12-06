@@ -9,6 +9,8 @@ import {
     Eye,
     Pencil,
     RefreshCw,
+    AlertTriangle,
+    Clock,
 } from 'lucide-react';
 import { formatBRL } from '@/utils/parsers';
 import {
@@ -21,6 +23,7 @@ import {
     SPRING_GENTLE,
     SPRING_SNAPPY,
 } from './VisualPrimitives';
+import { MonthSelector } from './MonthSelector';
 
 type MetricsType = ReturnType<typeof computeFinanceMetrics>;
 
@@ -30,6 +33,7 @@ export function BanksTab({
                              syncingBanks,
                              expandedCardKey,
                              setExpandedCardKey,
+                             onSelectMonth,
                              onSyncAll,
                              onOpenQuitacao,
                              onSaveManualOpenAmount,
@@ -39,6 +43,7 @@ export function BanksTab({
     syncingBanks: boolean;
     expandedCardKey: string | null;
     setExpandedCardKey: (key: string | null) => void;
+    onSelectMonth: (monthPrefix: string) => void;
     onSyncAll: () => void;
     onOpenQuitacao: (bankName: string, amount: number) => void;
     onSaveManualOpenAmount: (
@@ -86,28 +91,41 @@ export function BanksTab({
             transition={SPRING_GENTLE}
             className="space-y-4"
         >
+            <MonthSelector dateInfo={dateInfo} onSelectMonth={onSelectMonth} />
+
+            {metrics.incompleteHistoryBanks.length > 0 && (
+                <div className="flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                    <span>
+                        Cobertura de histórico incompleta para{' '}
+                        <strong>{metrics.incompleteHistoryBanks.map((b) => b.bankName).join(', ')}</strong>. Alguns períodos antigos ou valores podem não estar disponíveis na fonte.
+                    </span>
+                </div>
+            )}
+
             {/* CARD CONSOLIDADO DO CRÉDITO DO MÊS */}
             <section className="finago-surface-1 rounded-[26px] p-5">
                 <div className="flex items-start justify-between gap-2">
                     <div>
                         <h2 className="text-base font-bold text-[#F5F7F5]">
-                            Crédito do Mês Consolidado
+                            {dateInfo.isFutureMonth ? 'Crédito Previsto' : 'Crédito do Mês Consolidado'}
                         </h2>
                         <p className="mt-0.5 text-xs text-[#9CA8A0]">
-                            Fatura atual nos seus {metrics.bankCardsOnly.length}{' '}
-                            {metrics.bankCardsOnly.length === 1 ? 'banco' : 'bancos'} (sem parcelas futuras)
+                            Vencimentos em {dateInfo.monthLabel} {dateInfo.yearLabel} · {metrics.bankCardsOnly.length}{' '}
+                            {metrics.bankCardsOnly.length === 1 ? 'banco' : 'bancos'}
                         </p>
                     </div>
 
                     <span className="shrink-0 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#38BDF8]">
-            {metrics.bankCardsOnly.length}{' '}
-                        {metrics.bankCardsOnly.length === 1 ? 'fatura' : 'faturas'}
+            {dateInfo.isFutureMonth
+                ? 'Previsto'
+                : `${metrics.bankCardsOnly.length} ${metrics.bankCardsOnly.length === 1 ? 'fatura' : 'faturas'}`}
           </span>
                 </div>
 
                 <div className="mt-4">
                     <p className="text-xs font-medium text-[#9CA8A0]">
-                        Total das faturas de {dateInfo.monthLabel}
+                        Total das faturas de {dateInfo.monthLabel} {dateInfo.yearLabel}
                     </p>
                     <div className="mt-1">
                         <SplitCurrencyTicker value={metrics.currentInvoice} size="hero" />
@@ -155,16 +173,18 @@ export function BanksTab({
                     </div>
                 )}
 
-                <motion.button
-                    whileTap={{ scale: 0.98 }}
-                    transition={SPRING_SNAPPY}
-                    type="button"
-                    onClick={() => onOpenQuitacao(defaultQuitacaoBank, defaultQuitacaoAmount)}
-                    className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#22C55E] py-3.5 text-sm font-bold text-[#0B0E0C] shadow-[0_10px_28px_-6px_rgba(34,197,94,0.45)] transition hover:bg-[#16A34A]"
-                >
-                    <CheckCircle2 className="h-4 w-4" strokeWidth={2.2} />
-                    Registrar quitação de fatura
-                </motion.button>
+                {!dateInfo.isFutureMonth && (
+                    <motion.button
+                        whileTap={{ scale: 0.98 }}
+                        transition={SPRING_SNAPPY}
+                        type="button"
+                        onClick={() => onOpenQuitacao(defaultQuitacaoBank, defaultQuitacaoAmount)}
+                        className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#22C55E] py-3.5 text-sm font-bold text-[#0B0E0C] shadow-[0_10px_28px_-6px_rgba(34,197,94,0.45)] transition hover:bg-[#16A34A]"
+                    >
+                        <CheckCircle2 className="h-4 w-4" strokeWidth={2.2} />
+                        Registrar quitação de fatura
+                    </motion.button>
+                )}
             </section>
 
             {/* LISTA DE FATURA POR BANCO */}
@@ -243,6 +263,12 @@ export function BanksTab({
                                                     {card.bankName}
                                                 </h4>
 
+                                                {card.isFutureForecastOnly && (
+                                                    <span className="rounded-md border border-sky-400/30 bg-sky-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                                                        Previsto
+                                                    </span>
+                                                )}
+
                                                 {card.isQuitacaoCard ? (
                                                     <span className="rounded-md border border-[#22C55E]/30 bg-[#22C55E]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#22C55E]">
                             Separado
@@ -267,7 +293,7 @@ export function BanksTab({
                                                         ? `Fatura atual em aberto${
                                                             card.dueDate !== 'Em aberto' ? ` · Vence ${card.dueDate}` : ''
                                                         }`
-                                                        : `Fatura do mês · ${
+                                                        : `Fatura · ${
                                                             card.dueDate === 'Em aberto'
                                                                 ? 'Em aberto'
                                                                 : `Vence ${card.dueDate}`
@@ -279,14 +305,19 @@ export function BanksTab({
                                     <div className="flex shrink-0 items-center gap-2">
                                         <div className="text-right">
                                             {card.invoiceUnavailable ? (
-                                                <span className="text-xs">Aguardando dados</span>
+                                                <span className="text-xs text-amber-300">Sem dados disponíveis</span>
                                             ) : (
                                                 <>
                                                     <SplitCurrencyTicker value={card.invoiceAmount} size="compact" />
-                                                    {card.invoiceEstimated && <span className="block text-xs opacity-70">Estimativa</span>}
+                                                    {card.invoiceConfirmedZero && (
+                                                        <span className="block text-[10.5px] text-[#9CA8A0]">Confirmado R$ 0,00</span>
+                                                    )}
+                                                    {card.invoiceEstimated && (
+                                                        <span className="block text-xs opacity-70">Previsto</span>
+                                                    )}
                                                 </>
                                             )}
-                                            {limitUsagePct !== null && (
+                                            {limitUsagePct !== null && !card.isFutureForecastOnly && (
                                                 <p className="mt-0.5 font-mono text-[10.5px] text-[#9CA8A0]">
                                                     {limitUsagePct}% do limite
                                                 </p>
@@ -301,7 +332,7 @@ export function BanksTab({
                                 </div>
 
                                 {/* Barra de limite do cartão */}
-                                {!card.isQuitacaoCard && card.creditLimit !== null && (
+                                {!card.isQuitacaoCard && !card.isFutureForecastOnly && card.creditLimit !== null && (
                                     <div className="mt-3.5">
                                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
                                             <div
@@ -337,10 +368,12 @@ export function BanksTab({
                           <span className="text-xs font-semibold text-[#9CA8A0]">
                             {card.isQuitacaoCard
                                 ? `Pagamentos de fatura (${card.cardTransactions.length})`
-                                : `Lançamentos na fatura (${card.cardTransactions.length})`}
+                                : card.isFutureForecastOnly
+                                    ? `Parcelas / lançamentos previstos (${card.cardTransactions.length})`
+                                    : `Lançamentos na fatura (${card.cardTransactions.length})`}
                           </span>
 
-                                                    {!card.isQuitacaoCard && (
+                                                    {!card.isQuitacaoCard && !card.isFutureForecastOnly && (
                                                         <div className="flex items-center gap-2">
                                                             <button
                                                                 type="button"
@@ -403,9 +436,11 @@ export function BanksTab({
 
                                                 {card.cardTransactions.length === 0 ? (
                                                     <p className="py-3 text-center text-xs text-[#6E7771]">
-                                                        {card.isClosedBillPaid
-                                                            ? 'Aguardando o banco liberar os lançamentos da nova fatura no Open Finance.'
-                                                            : 'Nenhum lançamento detalhado neste ciclo.'}
+                                                        {card.isFutureForecastOnly
+                                                            ? 'Nenhuma parcela ou lançamento futuro registrado para este período.'
+                                                            : card.isClosedBillPaid
+                                                                ? 'Aguardando o banco liberar os lançamentos da nova fatura no Open Finance.'
+                                                                : 'Nenhum lançamento detalhado neste ciclo.'}
                                                     </p>
                                                 ) : (
                                                     <div className="mt-2 divide-y divide-white/[0.05]">
@@ -415,9 +450,16 @@ export function BanksTab({
                                                                 className="flex items-center justify-between gap-2 py-2.5"
                                                             >
                                                                 <div className="min-w-0">
-                                                                    <p className="truncate text-xs font-semibold text-[#F5F7F5]">
-                                                                        {tx.title}
-                                                                    </p>
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        <p className="truncate text-xs font-semibold text-[#F5F7F5]">
+                                                                            {tx.title}
+                                                                        </p>
+                                                                        {tx.isFutureForecast && (
+                                                                            <span className="rounded bg-sky-400/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-sky-300">
+                                                                                Previsto
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
                                                                     <p className="mt-0.5 font-mono text-[10.5px] text-[#9CA8A0]">
                                                                         {tx.date.split('-').slice(1).reverse().join('/')} ·{' '}
                                                                         {card.isQuitacaoCard
@@ -449,6 +491,69 @@ export function BanksTab({
                     })
                 )}
             </section>
+
+            {/* HISTÓRICO DE FATURAS ANTIGAS QUITADAS / CONFIRMAÇÃO */}
+            {metrics.allPastPaidBills.length > 0 && (
+                <section className="finago-surface-1 space-y-3 rounded-[26px] p-5">
+                    <div>
+                        <h3 className="text-sm font-bold text-[#F5F7F5]">
+                            Faturas Anteriores & Pagamentos
+                        </h3>
+                        <p className="text-xs text-[#9CA8A0]">
+                            Valor original da fatura, total pago e confirmação do pagamento
+                        </p>
+                    </div>
+
+                    <div className="divide-y divide-white/[0.06]">
+                        {metrics.allPastPaidBills.map((bill) => {
+                            const statusBadge =
+                                bill.status === 'QUITADA'
+                                    ? 'border-[#22C55E]/30 bg-[#22C55E]/10 text-[#22C55E]'
+                                    : bill.status === 'PARCIALMENTE_PAGA'
+                                        ? 'border-sky-400/30 bg-sky-400/10 text-sky-300'
+                                        : 'border-amber-500/35 bg-amber-500/10 text-amber-300';
+
+                            const statusLabel =
+                                bill.status === 'QUITADA'
+                                    ? 'Quitada'
+                                    : bill.status === 'PARCIALMENTE_PAGA'
+                                        ? 'Parcialmente paga'
+                                        : 'Pendente de confirmação';
+
+                            return (
+                                <div
+                                    key={`${bill.cardKey}-${bill.billId}`}
+                                    className="flex items-center justify-between gap-3 py-3"
+                                >
+                                    <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <p className="text-xs font-bold text-[#F5F7F5]">
+                                                {bill.bankName} · Venc. {bill.dueDateShort}
+                                            </p>
+                                            <span
+                                                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${statusBadge}`}
+                                            >
+                                                {bill.status === 'PENDENTE_CONFIRMACAO' && (
+                                                    <Clock className="h-2.5 w-2.5" />
+                                                )}
+                                                {statusLabel}
+                                            </span>
+                                        </div>
+                                        <p className="mt-1 font-mono text-[10.5px] text-[#9CA8A0]">
+                                            Original: {formatBRL(bill.originalAmount)} · Pago:{' '}
+                                            {bill.paymentConfirmed ? formatBRL(bill.paidAmount) : 'Não confirmado'}
+                                        </p>
+                                    </div>
+
+                                    <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-[#F5F7F5]">
+                                        {formatBRL(bill.originalAmount)}
+                                    </span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            )}
         </motion.div>
     );
 }

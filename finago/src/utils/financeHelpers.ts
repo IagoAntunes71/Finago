@@ -1,7 +1,9 @@
 import {
     BankConnection,
     BudgetConfig,
+    CategorySubbudget,
     CategoryType,
+    PastPaidBillSummary,
     PaymentMethod,
     RecurringSubscription,
     Transaction,
@@ -14,18 +16,26 @@ export const DEFAULT_CONFIG: BudgetConfig = {
     monthlyBudget: 2000,
     invoiceDueDate: '5/12',
     initialInvoiceAmount: 0,
+    showCashflowMetrics: false,
+    budgetHistory: {},
 };
 
 export interface DateInfo {
     todayISO: string;
+    currentMonthPrefix: string;
+    selectedMonthPrefix: string;
     monthPrefix: string;
     monthLabel: string;
+    yearLabel: string;
     lastDayLabel: string;
     remainingDays: number;
     dayOfMonth: number;
     lastDayOfMonth: number;
     formattedHeaderDate: string;
     greeting: string;
+    isCurrentMonth: boolean;
+    isFutureMonth: boolean;
+    isPastMonth: boolean;
 }
 
 export interface BankInvoiceSummary {
@@ -36,11 +46,14 @@ export interface BankInvoiceSummary {
     viaAggregator: string | null;
     color: string;
     invoiceAmount: number;
+    invoiceConfirmedZero?: boolean;
     invoiceUnavailable?: boolean;
     invoiceEstimated?: boolean;
+    isFutureForecastOnly?: boolean;
     creditLimit: number | null;
     availableLimit: number | null;
     dueDate: string;
+    dueMonth: string;
     closeDate: string | null;
     rawBillsCount?: number;
     rawTxCount?: number;
@@ -49,6 +62,9 @@ export interface BankInvoiceSummary {
     paidAmount?: number;
     isQuitacaoCard?: boolean;
     cardTransactions: Transaction[];
+    pastPaidBills: PastPaidBillSummary[];
+    historyCoverageStartISO?: string | null;
+    historyTruncated?: boolean;
 }
 
 export const CATEGORY_META: Record<
@@ -114,15 +130,40 @@ export const CATEGORY_META: Record<
 
 export const INITIAL_DATE_INFO: DateInfo = {
     todayISO: '',
+    currentMonthPrefix: '',
+    selectedMonthPrefix: '',
     monthPrefix: '',
     monthLabel: '',
+    yearLabel: '',
     lastDayLabel: '--/--',
     remainingDays: 1,
     dayOfMonth: 1,
     lastDayOfMonth: 30,
     formattedHeaderDate: '',
     greeting: 'Olá',
+    isCurrentMonth: true,
+    isFutureMonth: false,
+    isPastMonth: false,
 };
+
+export function shiftMonthPrefix(monthPrefix: string, deltaMonths: number): string {
+    const match = /^(\d{4})-(\d{2})$/.exec(String(monthPrefix || '').trim());
+    if (!match) {
+        const now = new Date();
+        const iso = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(now);
+        return shiftMonthPrefix(iso.slice(0, 7), deltaMonths);
+    }
+    const year = Number(match[1]);
+    const monthIndex = Number(match[2]) - 1 + deltaMonths;
+    const target = new Date(Date.UTC(year, monthIndex, 1));
+    const y = target.getUTCFullYear();
+    const m = String(target.getUTCMonth() + 1).padStart(2, '0');
+    return `${y}-${m}`;
+}
+
+export function getPreviousMonthPrefix(monthPrefix: string): string {
+    return shiftMonthPrefix(monthPrefix, -1);
+}
 
 export function normalizeForMatch(text?: string | null): string {
     return String(text || '')
@@ -246,18 +287,33 @@ export function getCurrentTimeBR(): string {
     }).format(new Date());
 }
 
-export function getBrazilDateInfo(now = new Date()): DateInfo {
+export function getBrazilDateInfo(now = new Date(), selectedMonthPrefix?: string): DateInfo {
     const todayISO = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'America/Sao_Paulo',
     }).format(now);
 
-    const [yearStr, monthStr, dayStr] = todayISO.split('-');
+    const [curYearStr, curMonthStr, curDayStr] = todayISO.split('-');
+    const currentMonthPrefix = `${curYearStr}-${curMonthStr}`;
+    const targetPrefix =
+        selectedMonthPrefix && /^\d{4}-\d{2}$/.test(selectedMonthPrefix)
+            ? selectedMonthPrefix
+            : currentMonthPrefix;
+
+    const [yearStr, monthStr] = targetPrefix.split('-');
     const year = Number(yearStr);
     const month = Number(monthStr);
-    const day = Number(dayStr);
 
-    const lastDayOfMonth = new Date(year, month, 0).getDate();
-    const remainingDays = Math.max(1, lastDayOfMonth - day + 1);
+    const isCurrentMonth = targetPrefix === currentMonthPrefix;
+    const isFutureMonth = targetPrefix > currentMonthPrefix;
+    const isPastMonth = targetPrefix < currentMonthPrefix;
+
+    const lastDayOfMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const dayOfMonth = isCurrentMonth ? Number(curDayStr) : isPastMonth ? lastDayOfMonth : 1;
+    const remainingDays = isCurrentMonth
+        ? Math.max(1, lastDayOfMonth - dayOfMonth + 1)
+        : isFutureMonth
+            ? lastDayOfMonth
+            : 1;
 
     const weekday = now.toLocaleDateString('pt-BR', {
         timeZone: 'America/Sao_Paulo',
@@ -268,7 +324,9 @@ export function getBrazilDateInfo(now = new Date()): DateInfo {
         day: 'numeric',
         month: 'long',
     });
-    const monthName = now.toLocaleDateString('pt-BR', {
+
+    const refDate = new Date(Date.UTC(year, month - 1, 15, 15, 0, 0));
+    const monthName = refDate.toLocaleDateString('pt-BR', {
         timeZone: 'America/Sao_Paulo',
         month: 'long',
     });
@@ -295,14 +353,20 @@ export function getBrazilDateInfo(now = new Date()): DateInfo {
 
     return {
         todayISO,
-        monthPrefix: `${yearStr}-${monthStr}`,
+        currentMonthPrefix,
+        selectedMonthPrefix: targetPrefix,
+        monthPrefix: targetPrefix,
         monthLabel,
+        yearLabel: yearStr,
         lastDayLabel: `${lastDayOfMonth}/${monthStr}`,
         remainingDays,
-        dayOfMonth: day,
+        dayOfMonth,
         lastDayOfMonth,
         formattedHeaderDate,
         greeting,
+        isCurrentMonth,
+        isFutureMonth,
+        isPastMonth,
     };
 }
 
@@ -351,6 +415,7 @@ export function detectRecurringSubscriptions(
     const expenses = allTransactions.filter(
         (t) =>
             t.kind === 'expense' &&
+            !t.isFutureForecast &&
             t.category !== 'installments' &&
             !hasInstallmentPattern(t.title)
     );
@@ -421,50 +486,98 @@ export function detectRecurringSubscriptions(
 
 function parseShortCloseDateToISO(
     closeDate: string | null | undefined,
-    todayISO: string
+    referenceMonthPrefix: string
 ): string | null {
-    if (!closeDate || !todayISO) return null;
+    if (!closeDate || !referenceMonthPrefix) return null;
     const parts = closeDate.split('/');
     if (parts.length !== 2) return null;
     const day = Number(parts[0]);
     const month = Number(parts[1]);
     if (!day || !month) return null;
 
-    const [curYearStr, curMonthStr] = todayISO.split('-');
+    const [curYearStr, curMonthStr] = referenceMonthPrefix.split('-');
     let year = Number(curYearStr);
     if (Number(curMonthStr) === 1 && month === 12) {
         year -= 1;
+    } else if (Number(curMonthStr) === 12 && month === 1) {
+        year += 1;
     }
     return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function resolveBudgetForMonth(
+    config: BudgetConfig,
+    monthPrefix: string,
+    currentMonthPrefix: string
+): { budget: number; hasHistoricalRecord: boolean } {
+    const history = config.budgetHistory || {};
+    if (monthPrefix && Object.prototype.hasOwnProperty.call(history, monthPrefix)) {
+        const historicalVal = Number(history[monthPrefix]);
+        if (Number.isFinite(historicalVal) && historicalVal >= 0) {
+            return { budget: historicalVal, hasHistoricalRecord: true };
+        }
+    }
+
+    if (monthPrefix === currentMonthPrefix || !monthPrefix || monthPrefix > currentMonthPrefix) {
+        return { budget: Number(config.monthlyBudget || 0), hasHistoricalRecord: true };
+    }
+
+    // Mês anterior sem registro explícito no histórico: usa o teto atual como referência e sinaliza falta de histórico
+    return { budget: Number(config.monthlyBudget || 0), hasHistoricalRecord: false };
 }
 
 export function computeFinanceMetrics(
     transactions: Transaction[],
     config: BudgetConfig,
     dateInfo: DateInfo,
-    connections: BankConnection[]
+    connections: BankConnection[],
+    subbudgets: CategorySubbudget[] = []
 ) {
-    const monthTransactions = dateInfo.monthPrefix
-        ? transactions.filter((t) => t.date.startsWith(dateInfo.monthPrefix))
-        : transactions;
+    const targetMonth = dateInfo.monthPrefix || dateInfo.currentMonthPrefix;
+    const isFuture = Boolean(dateInfo.isFutureMonth);
+    const isPast = Boolean(dateInfo.isPastMonth);
+
+    const monthTransactions = targetMonth
+        ? transactions.filter((t) => {
+            if (isFuture) {
+                return Boolean(t.isFutureForecast) && t.date.startsWith(targetMonth);
+            }
+            return !t.isFutureForecast && t.date.startsWith(targetMonth);
+        })
+        : transactions.filter((t) => !t.isFutureForecast);
 
     const monthExpenses = monthTransactions.filter((t) => t.kind === 'expense');
     const totalSpent = monthExpenses.reduce((acc, t) => acc + t.amount, 0);
 
-    const remainingBudget = config.monthlyBudget - totalSpent;
-    const dailyAllowance = Math.max(0, remainingBudget / dateInfo.remainingDays);
+    const budgetResolution = resolveBudgetForMonth(
+        config,
+        targetMonth,
+        dateInfo.currentMonthPrefix
+    );
+    const effectiveBudget = budgetResolution.budget;
+    const missingBudgetHistory = isPast && !budgetResolution.hasHistoricalRecord;
+
+    const remainingBudget = effectiveBudget - totalSpent;
+    const dailyAllowance = Math.max(0, remainingBudget / Math.max(1, dateInfo.remainingDays));
     const progressPercent =
-        config.monthlyBudget > 0
-            ? Math.min(100, Math.max(0, (totalSpent / config.monthlyBudget) * 100))
+        effectiveBudget > 0
+            ? Math.min(100, Math.max(0, (totalSpent / effectiveBudget) * 100))
             : 0;
 
-    const idealPacePercent = Math.min(
-        100,
-        Math.max(4, (dateInfo.dayOfMonth / Math.max(1, dateInfo.lastDayOfMonth)) * 100)
-    );
-    const isOverPace = progressPercent > idealPacePercent + 3;
+    const idealPacePercent = isFuture
+        ? 0
+        : isPast
+            ? 100
+            : Math.min(
+                100,
+                Math.max(4, (dateInfo.dayOfMonth / Math.max(1, dateInfo.lastDayOfMonth)) * 100)
+            );
+    const isOverPace = !isFuture && progressPercent > idealPacePercent + 3;
 
-    const todayExpenses = monthExpenses.filter((t) => t.date === dateInfo.todayISO);
+    const todayExpenses =
+        dateInfo.isCurrentMonth && dateInfo.todayISO
+            ? monthExpenses.filter((t) => t.date === dateInfo.todayISO)
+            : [];
     const spentToday = todayExpenses.reduce((acc, t) => acc + t.amount, 0);
 
     const sparklineValues: number[] = [];
@@ -472,14 +585,39 @@ export function computeFinanceMetrics(
         const baseTime = new Date(`${dateInfo.todayISO}T12:00:00Z`).getTime();
         for (let i = 6; i >= 0; i--) {
             const dStr = new Date(baseTime - i * 86400000).toISOString().slice(0, 10);
-            const dayTotal = monthExpenses
-                .filter((t) => t.date === dStr)
+            const dayTotal = transactions
+                .filter((t) => !t.isFutureForecast && t.kind === 'expense' && t.date === dStr)
                 .reduce((sum, t) => sum + t.amount, 0);
             sparklineValues.push(dayTotal);
         }
     } else {
         sparklineValues.push(0, 0, 0, 0, 0, 0, 0);
     }
+
+    // Fluxo de caixa efetivado nas contas correntes (exclui transferências próprias e previsões futuras)
+    const effectiveCashflowTxs = transactions.filter((t) => {
+        if (t.isFutureForecast) return false;
+        if (!targetMonth || !t.date.startsWith(targetMonth)) return false;
+        if (t.kind === 'transfer') return false;
+        return t.accountType === 'CHECKING' || t.kind === 'income' || t.kind === 'invoice_payment';
+    });
+
+    const cashflowInflow = Number(
+        effectiveCashflowTxs
+            .filter((t) => t.kind === 'income')
+            .reduce((sum, t) => sum + t.amount, 0)
+            .toFixed(2)
+    );
+
+    const cashflowOutflow = Number(
+        effectiveCashflowTxs
+            .filter((t) => t.kind !== 'income' && t.kind !== 'transfer')
+            .reduce((sum, t) => sum + t.amount, 0)
+            .toFixed(2)
+    );
+
+    const cashflowBalance = Number((cashflowInflow - cashflowOutflow).toFixed(2));
+    const hasCashflowActivity = effectiveCashflowTxs.length > 0;
 
     const recentCycleCutoffISO = dateInfo.todayISO
         ? new Date(new Date(`${dateInfo.todayISO}T12:00:00Z`).getTime() - 32 * 86400000)
@@ -491,6 +629,10 @@ export function computeFinanceMetrics(
         (t) => t.kind === 'invoice_payment'
     );
     const totalQuitacao = quitacaoTransactions.reduce((sum, t) => sum + t.amount, 0);
+
+    const allInvoicePayments = transactions.filter(
+        (t) => !t.isFutureForecast && t.kind === 'invoice_payment'
+    );
 
     const bankInvoices: BankInvoiceSummary[] = [];
     let colorIdx = 0;
@@ -507,9 +649,15 @@ export function computeFinanceMetrics(
                 colorIdx += 1;
 
                 const isOpenUnclosed = !card.dueDate || card.dueDate === 'Em aberto';
-                const txPool = isOpenUnclosed
-                    ? transactions.filter((t) => !recentCycleCutoffISO || t.date >= recentCycleCutoffISO)
-                    : monthTransactions;
+                const txPool = isFuture
+                    ? transactions.filter((t) => Boolean(t.isFutureForecast) && t.date.startsWith(targetMonth))
+                    : isOpenUnclosed && dateInfo.isCurrentMonth
+                        ? transactions.filter(
+                            (t) =>
+                                !t.isFutureForecast &&
+                                (!recentCycleCutoffISO || t.date >= recentCycleCutoffISO)
+                        )
+                        : monthTransactions;
 
                 const allCardTxs = txPool.filter((t) => {
                     if (t.kind !== 'expense' || !isCreditMethod(t.method)) return false;
@@ -523,7 +671,7 @@ export function computeFinanceMetrics(
                     return false;
                 });
 
-                const cardQuitacoes = quitacaoTransactions.filter((t) => {
+                const cardQuitacoes = allInvoicePayments.filter((t) => {
                     const txBank = normalizeBankDisplayName(t.bankName);
                     if (txBank && txBank.toLowerCase() === cardBankName.toLowerCase()) {
                         return true;
@@ -550,7 +698,6 @@ export function computeFinanceMetrics(
                         : null;
 
                 const nextCycleCharges = Math.max(0, Number(card.nextCycleAmount ?? 0));
-
                 const openCycleMonthAmount = Math.max(0, card.openCycleAmount ?? computedCycleCharges);
 
                 const manualAmount =
@@ -559,29 +706,46 @@ export function computeFinanceMetrics(
                         : null;
 
                 let invoiceAmount = 0;
+                let invoiceConfirmedZero = false;
                 let isManualOpenValue = false;
                 let isClosedBillPaid = false;
                 let resolvedDueDate = card.dueDate || 'Em aberto';
                 let displayedCardTxs = allCardTxs;
 
-                if (officialMonthBill !== null) {
+                const cardPastBills: PastPaidBillSummary[] = Array.isArray(card.pastPaidBills)
+                    ? card.pastPaidBills
+                    : [];
+
+                const matchingPastBillsForSelectedMonth = cardPastBills.filter(
+                    (pb) => pb.dueMonth === targetMonth
+                );
+
+                if (isFuture) {
+                    const futureForecastAmount = allCardTxs.reduce((sum, t) => sum + t.amount, 0);
+                    invoiceAmount = futureForecastAmount;
+                    resolvedDueDate = card.nextDueDate || `Venc. ${targetMonth.split('-').reverse().join('/')}`;
+                } else if (matchingPastBillsForSelectedMonth.length > 0 && !dateInfo.isCurrentMonth) {
+                    const pb = matchingPastBillsForSelectedMonth[0];
+                    invoiceAmount = pb.originalAmount;
+                    resolvedDueDate = pb.dueDateShort;
+                } else if (officialMonthBill !== null) {
                     const remainingClosedBill = Math.max(
                         0,
                         Number((officialMonthBill - paidForThisCard).toFixed(2))
                     );
 
                     if (paidForThisCard > 0 && remainingClosedBill === 0) {
-                        // Fatura fechada quitada: vira automaticamente para a nova fatura em aberto
                         isClosedBillPaid = true;
                         resolvedDueDate = card.nextDueDate || 'Em aberto';
 
-                        const closeISO = parseShortCloseDateToISO(card.closeDate, dateInfo.todayISO);
+                        const closeISO = parseShortCloseDateToISO(card.closeDate, targetMonth);
                         if (closeISO) {
                             displayedCardTxs = allCardTxs.filter((t) => t.date >= closeISO);
                         }
 
                         if (nextOfficialBill !== null) {
                             invoiceAmount = nextOfficialBill;
+                            if (nextOfficialBill === 0) invoiceConfirmedZero = true;
                         } else if (nextCycleCharges > 0) {
                             invoiceAmount = nextCycleCharges;
                         } else if (manualAmount !== null) {
@@ -592,12 +756,17 @@ export function computeFinanceMetrics(
                         }
                     } else {
                         invoiceAmount = remainingClosedBill;
+                        if (remainingClosedBill === 0 && officialMonthBill === 0) {
+                            invoiceConfirmedZero = true;
+                        }
                     }
                 } else if (openCycleMonthAmount > 0) {
                     invoiceAmount = openCycleMonthAmount;
                 } else if (manualAmount !== null) {
                     invoiceAmount = manualAmount;
                     isManualOpenValue = true;
+                } else if (!card.invoiceUnavailable) {
+                    invoiceConfirmedZero = true;
                 }
 
                 bankInvoices.push({
@@ -608,13 +777,19 @@ export function computeFinanceMetrics(
                     viaAggregator: isAggregator ? conn.connector_name : null,
                     color,
                     invoiceAmount,
-                    invoiceUnavailable: card.invoiceUnavailable && !isManualOpenValue,
-                    invoiceEstimated: !isManualOpenValue && (isClosedBillPaid ? nextOfficialBill === null : card.invoiceEstimated),
+                    invoiceConfirmedZero,
+                    invoiceUnavailable: Boolean(card.invoiceUnavailable && !isManualOpenValue && !isFuture),
+                    invoiceEstimated:
+                        !isManualOpenValue &&
+                        !invoiceConfirmedZero &&
+                        (isFuture || (isClosedBillPaid ? nextOfficialBill === null : card.invoiceEstimated)),
+                    isFutureForecastOnly: isFuture,
                     creditLimit:
                         card.creditLimit != null && card.creditLimit > 0 ? Number(card.creditLimit) : null,
                     availableLimit:
                         card.availableCreditLimit != null ? Number(card.availableCreditLimit) : null,
                     dueDate: resolvedDueDate,
+                    dueMonth: targetMonth,
                     closeDate: card.closeDate || null,
                     rawBillsCount: card.rawBillsCount,
                     rawTxCount: card.rawTxCount,
@@ -622,6 +797,12 @@ export function computeFinanceMetrics(
                     isClosedBillPaid,
                     paidAmount: paidForThisCard,
                     cardTransactions: displayedCardTxs,
+                    pastPaidBills: cardPastBills,
+                    historyCoverageStartISO:
+                        card.historyCoverageStartISO || conn.history_coverage?.oldestTxDate || null,
+                    historyTruncated: Boolean(
+                        card.historyTruncated || conn.history_coverage?.truncated
+                    ),
                 });
             }
         } else {
@@ -656,14 +837,15 @@ export function computeFinanceMetrics(
                 creditLimit: null,
                 availableLimit: null,
                 dueDate: config.invoiceDueDate,
+                dueMonth: targetMonth,
                 closeDate: null,
                 paidAmount: paidForConn,
                 cardTransactions: connTxs,
+                pastPaidBills: [],
             });
         }
     }
 
-    // Card "Quitação": apenas informativo abaixo, NÃO entra na contagem do total consolidado
     if (quitacaoTransactions.length > 0 || totalQuitacao > 0) {
         bankInvoices.push({
             cardKey: 'quitacao-faturas',
@@ -676,9 +858,11 @@ export function computeFinanceMetrics(
             creditLimit: null,
             availableLimit: null,
             dueDate: config.invoiceDueDate,
+            dueMonth: targetMonth,
             closeDate: null,
             isQuitacaoCard: true,
             cardTransactions: quitacaoTransactions,
+            pastPaidBills: [],
         });
     }
 
@@ -693,7 +877,7 @@ export function computeFinanceMetrics(
     const currentInvoice = bankCardsOnly.length > 0 ? totalCardsGross : fallbackInvoice;
 
     const invoiceShareOfBudget =
-        config.monthlyBudget > 0 ? Math.min(100, (currentInvoice / config.monthlyBudget) * 100) : 0;
+        effectiveBudget > 0 ? Math.min(100, (currentInvoice / effectiveBudget) * 100) : 0;
 
     const activeBanksCount = Math.max(connections.length, bankCardsOnly.length);
 
@@ -711,36 +895,81 @@ export function computeFinanceMetrics(
         categoryTotals[cat] += tx.amount;
     }
 
+    const subbudgetByCategory = new Map<CategoryType, CategorySubbudget>();
+    for (const sb of subbudgets) {
+        if (sb.competencia === targetMonth && sb.limitAmount > 0) {
+            subbudgetByCategory.set(sb.category, sb);
+        }
+    }
+
     const categoryBreakdown = (Object.keys(CATEGORY_META) as CategoryType[])
         .map((cat) => {
             const amount = categoryTotals[cat];
             const shareOfSpent = totalSpent > 0 ? (amount / totalSpent) * 100 : 0;
-            const shareOfBudget = config.monthlyBudget > 0 ? (amount / config.monthlyBudget) * 100 : 0;
+            const shareOfBudget = effectiveBudget > 0 ? (amount / effectiveBudget) * 100 : 0;
+            const subbudget = subbudgetByCategory.get(cat);
+            const subbudgetLimit = subbudget ? Number(subbudget.limitAmount) : null;
+            const subbudgetRemaining =
+                subbudgetLimit !== null ? Number((subbudgetLimit - amount).toFixed(2)) : null;
+            const subbudgetExceeded =
+                subbudgetLimit !== null ? amount > subbudgetLimit : false;
+            const subbudgetProgressPct =
+                subbudgetLimit !== null && subbudgetLimit > 0
+                    ? Math.min(100, Math.max(0, (amount / subbudgetLimit) * 100))
+                    : 0;
+            const subbudgetRawPct =
+                subbudgetLimit !== null && subbudgetLimit > 0
+                    ? (amount / subbudgetLimit) * 100
+                    : 0;
+
             return {
                 category: cat,
                 ...CATEGORY_META[cat],
                 amount,
                 shareOfSpent,
                 shareOfBudget,
+                subbudgetLimit,
+                subbudgetRemaining,
+                subbudgetExceeded,
+                subbudgetProgressPct,
+                subbudgetRawPct,
             };
         })
         .sort((a, b) => b.amount - a.amount);
 
     const recurringSubscriptions = detectRecurringSubscriptions(
         transactions,
-        dateInfo.monthPrefix
+        targetMonth
     );
     const totalFixedMonthly = recurringSubscriptions.reduce(
         (sum, item) => sum + item.estimatedAmount,
         0
     );
     const fixedShareOfBudget =
-        config.monthlyBudget > 0
-            ? Math.min(100, (totalFixedMonthly / config.monthlyBudget) * 100)
+        effectiveBudget > 0
+            ? Math.min(100, (totalFixedMonthly / effectiveBudget) * 100)
             : 0;
-    const freeAfterFixed = Math.max(0, config.monthlyBudget - totalFixedMonthly);
+    const freeAfterFixed = Math.max(0, effectiveBudget - totalFixedMonthly);
+
+    const allPastPaidBills: Array<PastPaidBillSummary & { bankName: string; cardKey: string }> = [];
+    for (const inv of bankCardsOnly) {
+        for (const pb of inv.pastPaidBills || []) {
+            allPastPaidBills.push({
+                ...pb,
+                bankName: inv.bankName,
+                cardKey: inv.cardKey,
+            });
+        }
+    }
+    allPastPaidBills.sort((a, b) => b.dueDateISO.localeCompare(a.dueDateISO));
+
+    const incompleteHistoryBanks = bankCardsOnly.filter(
+        (b) => b.historyTruncated || b.invoiceUnavailable
+    );
 
     return {
+        effectiveBudget,
+        missingBudgetHistory,
         monthTransactions,
         monthExpenses,
         totalSpent,
@@ -752,11 +981,18 @@ export function computeFinanceMetrics(
         todayExpenses,
         spentToday,
         sparklineValues,
+        cashflowInflow,
+        cashflowOutflow,
+        cashflowBalance,
+        hasCashflowActivity,
+        effectiveCashflowTxs,
         currentInvoice,
         totalQuitacao,
         invoiceShareOfBudget,
         bankInvoices,
         bankCardsOnly,
+        allPastPaidBills,
+        incompleteHistoryBanks,
         activeBanksCount,
         categoryBreakdown,
         recurringSubscriptions,
