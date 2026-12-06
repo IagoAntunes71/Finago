@@ -6,6 +6,7 @@ import {
   PaymentMethod,
   TransactionKind,
 } from '@/types/finance';
+import { hasInstallmentPattern } from '@/utils/financeHelpers';
 
 const PLUGGY_BASE_URL = 'https://api.pluggy.ai';
 
@@ -131,7 +132,17 @@ export function resolveInstitutionName(
   return cleanAcc || connectorName;
 }
 
-function inferCategory(title: string): CategoryType {
+function inferCategory(
+    title: string,
+    creditCardMetadata?: PluggyRawTransaction['creditCardMetadata']
+): CategoryType {
+  if (
+      hasInstallmentPattern(title) ||
+      (creditCardMetadata?.totalInstallments && Number(creditCardMetadata.totalInstallments) > 1)
+  ) {
+    return 'installments';
+  }
+
   const normalized = normalizeText(title);
 
   const foodKeywords = [
@@ -380,7 +391,6 @@ export async function syncPluggyItem(
   const apiKey = await getPluggyApiKey();
   const headers = { 'X-API-KEY': apiKey };
 
-  // Preserva eventuais valores informados manualmente de fatura aberta antes do fechamento
   const { data: prevConnRow } = await supabaseAdmin
       .from('finago_bank_connections')
       .select('credit_cards, user_id')
@@ -507,13 +517,15 @@ export async function syncPluggyItem(
 
   let existingQuery = supabaseAdmin
       .from('finago_transactions')
-      .select('id, amount, date, kind');
+      .select('id, amount, date, kind, category');
   if (resolvedUserId) {
     existingQuery = existingQuery.eq('user_id', resolvedUserId);
   }
   const { data: existingRows } = await existingQuery;
 
-  const existingIds = new Set((existingRows || []).map((r) => r.id));
+  const existingById = new Map(
+      (existingRows || []).map((r) => [r.id, r])
+  );
   const manualCandidates = (existingRows || []).filter((r) => !r.id.startsWith('pluggy-'));
   const claimedManualIds = new Set<string>();
   const existingInvoicePayments = (existingRows || []).filter((r) => r.kind === 'invoice_payment');
@@ -607,15 +619,15 @@ export async function syncPluggyItem(
       const normTitle = normalizeText(cleanTitle);
 
       let kind: TransactionKind = 'expense';
-      let method: PaymentMethod = 'Cartão';
+      let method: PaymentMethod = 'Crédito';
 
       if (acc.type === 'CREDIT') {
         if (isCreditCharge) {
           kind = 'expense';
-          method = 'Cartão';
+          method = 'Crédito';
         } else {
           kind = 'invoice_payment';
-          method = 'Cartão';
+          method = 'Crédito';
         }
       } else {
         if (tx.type === 'CREDIT') continue;
@@ -639,7 +651,9 @@ export async function syncPluggyItem(
         }
       }
 
-      if (!existingIds.has(pluggyTxId)) {
+      const existingRow = existingById.get(pluggyTxId);
+
+      if (!existingRow) {
         if (kind === 'expense') {
           const duplicateManual = manualCandidates.find(
               (m) =>
@@ -664,6 +678,12 @@ export async function syncPluggyItem(
         }
       }
 
+      const inferredCat = inferCategory(cleanTitle, tx.creditCardMetadata);
+      const preservedCat =
+          existingRow?.category && existingRow.category !== 'other'
+              ? (existingRow.category as CategoryType)
+              : inferredCat;
+
       rowsToUpsert.push({
         id: pluggyTxId,
         ...(resolvedUserId ? { user_id: resolvedUserId } : {}),
@@ -671,7 +691,7 @@ export async function syncPluggyItem(
         amount: absAmount,
         method,
         kind,
-        category: inferCategory(cleanTitle),
+        category: preservedCat,
         date: txDate,
         time: txTime,
         bank_name: accountBankName,

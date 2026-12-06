@@ -2,6 +2,7 @@ import {
     BankConnection,
     BudgetConfig,
     CategoryType,
+    PaymentMethod,
     Transaction,
 } from '@/types/finance';
 
@@ -88,6 +89,14 @@ export const CATEGORY_META: Record<
         badgeText: 'text-sky-400',
         badgeBorder: 'border-sky-500/20',
     },
+    installments: {
+        label: 'Parcelas',
+        shortLabel: 'Parcelas',
+        hex: '#F59E0B',
+        badgeBg: 'bg-amber-500/12',
+        badgeText: 'text-amber-400',
+        badgeBorder: 'border-amber-500/20',
+    },
     other: {
         label: 'Outros & Produtos',
         shortLabel: 'Outros',
@@ -109,6 +118,37 @@ export const INITIAL_DATE_INFO: DateInfo = {
     formattedHeaderDate: '',
     greeting: 'Olá',
 };
+
+export function normalizePaymentMethod(raw?: string | null): PaymentMethod {
+    const clean = String(raw || '').trim();
+    const norm = clean
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+    if (norm === 'cartao' || norm === 'credito') return 'Crédito';
+    if (norm === 'pix') return 'Pix';
+    if (norm === 'debito') return 'Débito';
+    if (norm === 'dinheiro') return 'Dinheiro';
+    return 'Crédito';
+}
+
+export function hasInstallmentPattern(text?: string | null): boolean {
+    const clean = String(text || '').trim();
+    if (!clean) return false;
+
+    // Identifica padrões de parcela como 4/10, 02/06, 1/12 (ignorando datas DD/MM/AAAA)
+    const regex = /(?<![\d/])(\d{1,2})\/(\d{1,2})(?![\d/])/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(clean)) !== null) {
+        const current = Number(match[1]);
+        const total = Number(match[2]);
+        if (current >= 1 && total >= 2 && total <= 48 && current <= total) {
+            return true;
+        }
+    }
+    return false;
+}
 
 export function normalizeBankDisplayName(rawName?: string | null): string {
     const clean = String(rawName || '').trim();
@@ -221,6 +261,11 @@ export function getBrazilDateInfo(now = new Date()): DateInfo {
     };
 }
 
+function isCreditMethod(method?: string | null): boolean {
+    const normalized = normalizePaymentMethod(method);
+    return normalized === 'Crédito';
+}
+
 export function computeFinanceMetrics(
     transactions: Transaction[],
     config: BudgetConfig,
@@ -290,7 +335,7 @@ export function computeFinanceMetrics(
                     : monthTransactions;
 
                 const cardTxs = txPool.filter((t) => {
-                    if (t.kind !== 'expense' || t.method !== 'Cartão') return false;
+                    if (t.kind !== 'expense' || !isCreditMethod(t.method)) return false;
                     const txBank = normalizeBankDisplayName(t.bankName);
                     if (txBank && txBank.toLowerCase() === cardBankName.toLowerCase()) {
                         return true;
@@ -361,7 +406,7 @@ export function computeFinanceMetrics(
                     (t.itemId === conn.item_id ||
                         normalizeBankDisplayName(t.bankName) === displayConnName) &&
                     t.kind === 'expense' &&
-                    t.method === 'Cartão'
+                    isCreditMethod(t.method)
             );
             const charges = connTxs.reduce((sum, t) => sum + t.amount, 0);
 
@@ -410,7 +455,7 @@ export function computeFinanceMetrics(
     const totalCardsGross = bankCardsOnly.reduce((sum, b) => sum + b.invoiceAmount, 0);
 
     const cardCharges = monthExpenses
-        .filter((t) => t.method === 'Cartão')
+        .filter((t) => isCreditMethod(t.method))
         .reduce((acc, t) => acc + t.amount, 0);
     const fallbackInvoice = Math.max(0, config.initialInvoiceAmount + cardCharges);
 
@@ -426,6 +471,7 @@ export function computeFinanceMetrics(
         market: 0,
         bills: 0,
         transport: 0,
+        installments: 0,
         other: 0,
     };
 

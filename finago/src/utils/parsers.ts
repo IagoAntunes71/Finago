@@ -1,4 +1,5 @@
-import { Transaction } from '@/types/finance';
+import { CategoryType, PaymentMethod, Transaction } from '@/types/finance';
+import { getCurrentTimeBR, getTodayISO, hasInstallmentPattern } from '@/utils/financeHelpers';
 
 export function formatBRL(value: number, showDecimals = true): string {
     return value.toLocaleString('pt-BR', {
@@ -9,40 +10,65 @@ export function formatBRL(value: number, showDecimals = true): string {
     });
 }
 
-// Importador de CSV (data,descricao,valor) ou OFX para o Finago
+function guessCategoryFromDescription(title: string): CategoryType {
+    if (hasInstallmentPattern(title)) return 'installments';
+
+    const norm = title
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+    if (/(ifood|rappi|restaurante|lanchonete|burger|pizza|cafe|acai|padaria)/.test(norm)) {
+        return 'food';
+    }
+    if (/(uber|99|posto|gasolina|combustivel|estacionamento|pedagio)/.test(norm)) {
+        return 'transport';
+    }
+    if (/(mercado|supermercado|atacadao|assai|carrefour|farmacia|drogaria)/.test(norm)) {
+        return 'market';
+    }
+    if (/(energia|agua|internet|vivo|claro|tim|netflix|spotify|boleto|aluguel)/.test(norm)) {
+        return 'bills';
+    }
+    return 'other';
+}
+
 export function parseBankStatement(content: string, fileName: string): Transaction[] {
     const results: Transaction[] = [];
-    const today = new Date().toISOString().split('T')[0];
+    const lower = fileName.toLowerCase();
 
-    if (fileName.toLowerCase().endsWith('.ofx')) {
-        const blocks = content.split('<STMTTRN>');
-        blocks.slice(1).forEach((block, index) => {
+    if (lower.endsWith('.ofx') || content.includes('<STMTTRN>')) {
+        const blocks = content.split('<STMTTRN>').slice(1);
+        blocks.forEach((block, index) => {
             const amountMatch = block.match(/<TRNAMT>([-0-9.,]+)/);
-            const memoMatch = block.match(/<MEMO>([^\r\n<]+)/);
             const dateMatch = block.match(/<DTPOSTED>(\d{8})/);
+            const memoMatch = block.match(/<MEMO>([^\r\n<]+)/) || block.match(/<NAME>([^\r\n<]+)/);
 
-            if (amountMatch && memoMatch) {
+            if (amountMatch) {
                 const rawAmount = parseFloat(amountMatch[1].replace(',', '.'));
                 if (rawAmount < 0) {
-                    const title = memoMatch[1].trim();
-                    const isInvoice = /pag(amento)?\s*fatura/i.test(title);
-                    const isTransfer = /transf(erencia|erência)?\s*(mesma|propria|própria)/i.test(title);
-
+                    const title = memoMatch ? memoMatch[1].trim() : 'Lançamento OFX';
                     const rawDate = dateMatch ? dateMatch[1] : '';
                     const formattedDate =
                         rawDate.length === 8
                             ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
-                            : today;
+                            : getTodayISO();
+
+                    const method: PaymentMethod = title.toLowerCase().includes('pix')
+                        ? 'Pix'
+                        : title.toLowerCase().includes('debito') || title.toLowerCase().includes('débito')
+                            ? 'Débito'
+                            : 'Crédito';
 
                     results.push({
-                        id: `finago-ofx-${Date.now()}-${index}`,
+                        id: `ofx-${Date.now()}-${index}`,
                         title,
                         amount: Math.abs(rawAmount),
-                        method: 'Débito',
-                        kind: isInvoice ? 'invoice_payment' : isTransfer ? 'transfer' : 'expense',
-                        category: 'other',
+                        method,
+                        kind: 'expense',
+                        category: guessCategoryFromDescription(title),
                         date: formattedDate,
-                        time: '12:00',
+                        time: getCurrentTimeBR(),
                     });
                 }
             }
@@ -50,30 +76,53 @@ export function parseBankStatement(content: string, fileName: string): Transacti
         return results;
     }
 
-    const lines = content.split(/\r?\n/).filter(Boolean);
-    lines.forEach((line, idx) => {
-        if (idx === 0 && /data|descri/i.test(line)) return;
+    const lines = content
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+
+    lines.forEach((line, index) => {
+        if (index === 0 && /data|date|valor|amount|descri/i.test(line)) return;
         const sep = line.includes(';') ? ';' : ',';
         const cols = line.split(sep).map((c) => c.replace(/^"|"$/g, '').trim());
-        if (cols.length >= 3) {
-            const title = cols[1];
-            const num = parseFloat(cols[2].replace(/\./g, '').replace(',', '.'));
-            if (!isNaN(num) && num !== 0) {
-                const amount = Math.abs(num);
-                const isInvoice = /pag(amento)?\s*fatura/i.test(title);
-                const isTransfer = /transf(erencia|erência)?\s*(mesma|propria|própria)/i.test(title);
+        if (cols.length < 2) return;
 
-                results.push({
-                    id: `finago-csv-${Date.now()}-${idx}`,
-                    title,
-                    amount,
-                    method: 'Cartão',
-                    kind: isInvoice ? 'invoice_payment' : isTransfer ? 'transfer' : 'expense',
-                    category: 'other',
-                    date: today,
-                    time: '12:00',
-                });
+        let dateStr = getTodayISO();
+        let title = 'Compra importada';
+        let amount = 0;
+
+        for (const col of cols) {
+            if (/^\d{2}\/\d{2}\/\d{4}$/.test(col)) {
+                const [d, m, y] = col.split('/');
+                dateStr = `${y}-${m}-${d}`;
+            } else if (/^\d{4}-\d{2}-\d{2}$/.test(col)) {
+                dateStr = col;
+            } else if (/^-?R?\$?\s*\d+[.,]\d{2}$/.test(col)) {
+                const cleaned = col.replace(/[R$\s]/g, '').replace(/\./g, '').replace(',', '.');
+                amount = Math.abs(parseFloat(cleaned));
+            } else if (col.length > 2) {
+                title = col;
             }
+        }
+
+        if (amount > 0) {
+            const lowerTitle = title.toLowerCase();
+            const method: PaymentMethod = lowerTitle.includes('pix')
+                ? 'Pix'
+                : lowerTitle.includes('debito') || lowerTitle.includes('débito')
+                    ? 'Débito'
+                    : 'Crédito';
+
+            results.push({
+                id: `csv-${Date.now()}-${index}`,
+                title,
+                amount,
+                method,
+                kind: 'expense',
+                category: guessCategoryFromDescription(title),
+                date: dateStr,
+                time: getCurrentTimeBR(),
+            });
         }
     });
 

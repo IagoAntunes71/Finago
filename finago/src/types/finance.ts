@@ -1,11 +1,17 @@
-export type PaymentMethod = 'Cartão' | 'Pix' | 'Débito' | 'Dinheiro';
+export type PaymentMethod = 'Crédito' | 'Pix' | 'Débito' | 'Dinheiro';
 
 export type TransactionKind =
     | 'expense'         // Entra no orçamento mensal do Finago
     | 'invoice_payment' // Quitação de fatura: registrada separadamente sem distorcer o total
     | 'transfer';       // Transferência entre contas próprias: fora do total de despesas
 
-export type CategoryType = 'food' | 'transport' | 'market' | 'bills' | 'other';
+export type CategoryType =
+    | 'food'
+    | 'transport'
+    | 'market'
+    | 'bills'
+    | 'installments'
+    | 'other';
 
 export interface Transaction {
     id: string;

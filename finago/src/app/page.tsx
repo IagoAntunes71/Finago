@@ -72,7 +72,7 @@ export default function FinagoApp() {
   // Formulário de lançamento
   const [title, setTitle] = useState('');
   const [amountInput, setAmountInput] = useState('');
-  const [method, setMethod] = useState<PaymentMethod>('Cartão');
+  const [method, setMethod] = useState<PaymentMethod>('Crédito');
   const [kind, setKind] = useState<TransactionKind>('expense');
   const [category, setCategory] = useState<CategoryType>('food');
   const [selectedBankLabel, setSelectedBankLabel] = useState<string>('');

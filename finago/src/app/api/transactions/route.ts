@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuthUser } from '@/lib/serverAuth';
-import { Transaction } from '@/types/finance';
+import { CategoryType, Transaction } from '@/types/finance';
+import { hasInstallmentPattern, normalizePaymentMethod } from '@/utils/financeHelpers';
 
 export async function GET(req: NextRequest) {
   const user = await requireAuthUser(req);
@@ -20,18 +21,26 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  const transactions: Transaction[] = (data || []).map((row) => ({
-    id: row.id,
-    title: row.title,
-    amount: Number(row.amount),
-    method: row.method,
-    kind: row.kind || 'expense',
-    category: row.category || 'other',
-    date: row.date,
-    time: row.time,
-    bankName: row.bank_name || undefined,
-    itemId: row.item_id || undefined,
-  }));
+  const transactions: Transaction[] = (data || []).map((row) => {
+    const rawCategory = (row.category || 'other') as CategoryType;
+    const resolvedCategory: CategoryType =
+        rawCategory === 'other' && hasInstallmentPattern(row.title)
+            ? 'installments'
+            : rawCategory;
+
+    return {
+      id: row.id,
+      title: row.title,
+      amount: Number(row.amount),
+      method: normalizePaymentMethod(row.method),
+      kind: row.kind || 'expense',
+      category: resolvedCategory,
+      date: row.date,
+      time: row.time,
+      bankName: row.bank_name || undefined,
+      itemId: row.item_id || undefined,
+    };
+  });
 
   return NextResponse.json({ transactions });
 }
@@ -45,19 +54,26 @@ export async function POST(req: NextRequest) {
   const body = await req.json();
   const items: Transaction[] = Array.isArray(body) ? body : [body];
 
-  const rows = items.map((t) => ({
-    id: t.id,
-    user_id: user.id,
-    title: t.title,
-    amount: Number(t.amount),
-    method: t.method,
-    kind: t.kind || 'expense',
-    category: t.category || 'other',
-    date: t.date,
-    time: t.time,
-    bank_name: t.bankName || null,
-    item_id: t.itemId || null,
-  }));
+  const rows = items.map((t) => {
+    const resolvedCategory: CategoryType =
+        (!t.category || t.category === 'other') && hasInstallmentPattern(t.title)
+            ? 'installments'
+            : t.category || 'other';
+
+    return {
+      id: t.id,
+      user_id: user.id,
+      title: t.title,
+      amount: Number(t.amount),
+      method: normalizePaymentMethod(t.method),
+      kind: t.kind || 'expense',
+      category: resolvedCategory,
+      date: t.date,
+      time: t.time,
+      bank_name: t.bankName || null,
+      item_id: t.itemId || null,
+    };
+  });
 
   const { error } = await supabaseAdmin.from('finago_transactions').upsert(rows);
 
