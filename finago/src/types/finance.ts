@@ -20,13 +20,22 @@ export interface Transaction {
     itemId?: string;
 }
 
+export interface BudgetConfig {
+    userName: string;
+    monthlyBudget: number;
+    invoiceDueDate: string; // Ex: "5/12"
+    initialInvoiceAmount: number;
+}
+
 export interface BankCreditCard {
     accountId: string;
     name: string;
     balance: number;
+    openBillAmount?: number | null;
+    openBillId?: string | null;
     creditLimit: number | null;
     availableCreditLimit: number | null;
-    dueDate: string | null; // YYYY-MM-DD ou DD/MM
+    dueDate: string | null;
     closeDate: string | null;
     brand: string | null;
     level: string | null;
@@ -38,11 +47,4 @@ export interface BankConnection {
     status: string;
     last_sync_at: string | null;
     credit_cards?: BankCreditCard[];
-}
-
-export interface BudgetConfig {
-    userName: string;
-    monthlyBudget: number;
-    invoiceDueDate: string; // Ex: "5/12"
-    initialInvoiceAmount: number;
 }

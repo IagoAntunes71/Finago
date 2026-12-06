@@ -52,18 +52,9 @@ function inferCategory(title: string): CategoryType {
     'pague menos', 'panvel', 'petz', 'cobasi', 'mercadinho', 'armazem',
   ];
 
-  const billsKeywords = [
-    'energia', 'enel', 'coelba', 'cemig', 'light', 'agua', 'sabesp', 'embasa',
-    'internet', 'vivo', 'claro', 'tim', 'oi ', 'aluguel', 'condominio', 'iptu',
-    'netflix', 'spotify', 'youtube', 'amazon prime', 'disney', 'icloud',
-    'apple.com/bill', 'google', 'academia', 'smart fit', 'bluefit', 'seguro',
-    'plano de saude', 'unimed', 'amil', 'faculdade', 'escola', 'boleto',
-  ];
-
   if (foodKeywords.some((kw) => normalized.includes(kw))) return 'food';
   if (transportKeywords.some((kw) => normalized.includes(kw))) return 'transport';
   if (marketKeywords.some((kw) => normalized.includes(kw))) return 'market';
-  if (billsKeywords.some((kw) => normalized.includes(kw))) return 'bills';
 
   return 'other';
 }
@@ -157,20 +148,14 @@ export async function PATCH(req: NextRequest) {
   }
 
   const body = await req.json();
-  const { id, category, kind } = body || {};
-
-  if (!id) {
-    return NextResponse.json({ error: 'ID obrigatório' }, { status: 400 });
+  if (!body?.id || !body?.category) {
+    return NextResponse.json({ error: 'ID e categoria obrigatórios' }, { status: 400 });
   }
-
-  const updates: Record<string, string> = {};
-  if (category) updates.category = category;
-  if (kind) updates.kind = kind;
 
   const { error } = await supabaseAdmin
       .from('finago_transactions')
-      .update(updates)
-      .eq('id', id);
+      .update({ category: body.category })
+      .eq('id', body.id);
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });

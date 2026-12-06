@@ -4,7 +4,6 @@ import {
   BankCreditCard,
   CategoryType,
   PaymentMethod,
-  Transaction,
   TransactionKind,
 } from '@/types/finance';
 
@@ -28,12 +27,24 @@ interface PluggyRawAccount {
   } | null;
 }
 
+interface PluggyRawBill {
+  id: string;
+  dueDate?: string | null;
+  totalAmount?: number | null;
+  state?: string | null;
+}
+
 interface PluggyRawTransaction {
   id: string;
   amount?: number;
   date?: string;
   description?: string;
   type?: string;
+  creditCardMetadata?: {
+    billId?: string | null;
+    installmentNumber?: number | null;
+    totalInstallments?: number | null;
+  } | null;
 }
 
 interface PluggyRawItem {
@@ -51,21 +62,40 @@ function normalizeText(text: string): string {
       .replace(/[\u0300-\u036f]/g, '');
 }
 
-function resolveInstitutionName(
+export function resolveInstitutionName(
     connectorName: string,
     accountName?: string | null,
     marketingName?: string | null
 ): string {
   const normConnector = normalizeText(connectorName);
+  const combined = normalizeText(
+      `${connectorName || ''} ${accountName || ''} ${marketingName || ''}`
+  ).trim();
+
+  if (
+      combined.includes('nubank') ||
+      combined.includes('nu pagamentos') ||
+      combined.includes('ultravioleta') ||
+      combined.includes('roxinho') ||
+      /^gold\b/.test(normalizeText(accountName || '').trim()) ||
+      /^gold\b/.test(normalizeText(marketingName || '').trim()) ||
+      combined.includes('cartao gold')
+  ) {
+    return 'Nubank';
+  }
+
+  if (combined.includes('mercado pago') || combined.includes('mercadopago')) {
+    return 'Mercado Pago';
+  }
+
+  if (combined.includes('neon')) {
+    return 'Neon';
+  }
+
   if (normConnector !== 'meupluggy' && normConnector !== 'meu pluggy') {
     return connectorName;
   }
 
-  const combined = normalizeText(`${accountName || ''} ${marketingName || ''}`);
-
-  if (combined.includes('nubank') || combined.includes('nu pagamentos')) return 'Nubank';
-  if (combined.includes('neon')) return 'Neon';
-  if (combined.includes('mercado pago') || combined.includes('mercadopago')) return 'Mercado Pago';
   if (combined.includes('itau')) return 'Itaú';
   if (combined.includes('bradesco')) return 'Bradesco';
   if (combined.includes('santander')) return 'Santander';
@@ -175,10 +205,6 @@ export async function createPluggyConnectToken(itemId?: string): Promise<string>
   return data.accessToken;
 }
 
-/**
- * Descobre automaticamente todos os itens conectados na conta Pluggy
- * (caso tenham sido conectados pelo dashboard do Pluggy ou MeuPluggy).
- */
 export async function discoverPluggyItems(): Promise<void> {
   try {
     const apiKey = await getPluggyApiKey();
@@ -211,6 +237,66 @@ export async function discoverPluggyItems(): Promise<void> {
   }
 }
 
+async function fetchCurrentMonthBill(
+    accountId: string,
+    balanceDueDate: string | null | undefined,
+    headers: Record<string, string>
+): Promise<{ openBillAmount: number | null; openBillId: string | null }> {
+  try {
+    const billsRes = await fetch(`${PLUGGY_BASE_URL}/bills?accountId=${accountId}`, {
+      headers,
+    });
+    if (!billsRes.ok) {
+      return { openBillAmount: null, openBillId: null };
+    }
+
+    const billsJson: { results?: PluggyRawBill[] } = await billsRes.json();
+    const bills = billsJson.results || [];
+    if (bills.length === 0) {
+      return { openBillAmount: null, openBillId: null };
+    }
+
+    const todayISO = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+    }).format(new Date());
+    const currentMonthPrefix = todayISO.slice(0, 7);
+    const targetDueISO = balanceDueDate ? String(balanceDueDate).slice(0, 10) : null;
+
+    // 1. Prioriza a fatura explicitamente marcada como OPEN (ciclo atual)
+    let currentBill = bills.find(
+        (b) => String(b.state || '').toUpperCase() === 'OPEN'
+    );
+
+    // 2. Se não vier state OPEN, busca pela data de vencimento atual ou do mês corrente
+    if (!currentBill && targetDueISO) {
+      currentBill = bills.find(
+          (b) =>
+              String(b.dueDate || '').slice(0, 10) === targetDueISO &&
+              String(b.state || '').toUpperCase() !== 'PAID'
+      );
+    }
+
+    if (!currentBill) {
+      currentBill = bills.find(
+          (b) =>
+              String(b.dueDate || '').startsWith(currentMonthPrefix) &&
+              String(b.state || '').toUpperCase() !== 'PAID'
+      );
+    }
+
+    if (!currentBill) {
+      return { openBillAmount: null, openBillId: null };
+    }
+
+    return {
+      openBillAmount: Math.abs(Number(currentBill.totalAmount || 0)),
+      openBillId: currentBill.id || null,
+    };
+  } catch {
+    return { openBillAmount: null, openBillId: null };
+  }
+}
+
 export async function syncPluggyItem(
     itemId: string,
     fallbackConnectorName = 'Banco conectado'
@@ -229,7 +315,7 @@ export async function syncPluggyItem(
   const connectorName = itemData?.connector?.name || fallbackConnectorName;
   const status = itemData?.status || 'UPDATED';
 
-  // 2. Buscar todas as contas vinculadas ao Item (Conta Corrente e Cartões de Crédito)
+  // 2. Buscar contas vinculadas ao Item
   const accRes = await fetch(`${PLUGGY_BASE_URL}/accounts?itemId=${itemId}`, { headers });
   if (!accRes.ok) {
     throw new Error(`Erro ao listar contas Pluggy (${accRes.status})`);
@@ -237,33 +323,43 @@ export async function syncPluggyItem(
   const accJson = await accRes.json();
   const accounts: PluggyRawAccount[] = accJson.results || [];
 
-  // Mapear cada cartão de crédito separadamente com o nome real do banco
-  const creditCards: BankCreditCard[] = accounts
-      .filter((acc) => acc.type === 'CREDIT')
-      .map((acc) => {
-        const bankLabel = resolveInstitutionName(
-            connectorName,
-            acc.name,
-            acc.marketingName
-        );
-        return {
-          accountId: acc.id,
-          name: bankLabel,
-          balance: Math.abs(Number(acc.balance || 0)),
-          creditLimit:
-              acc.creditData?.creditLimit != null ? Number(acc.creditData.creditLimit) : null,
-          availableCreditLimit:
-              acc.creditData?.availableCreditLimit != null
-                  ? Number(acc.creditData.availableCreditLimit)
-                  : null,
-          dueDate: formatPluggyShortDate(acc.creditData?.balanceDueDate),
-          closeDate: formatPluggyShortDate(acc.creditData?.balanceCloseDate),
-          brand: acc.creditData?.brand || null,
-          level: acc.creditData?.level || null,
-        };
-      });
+  // Mapear cada cartão de crédito buscando a fatura do mês atual (sem parcelas futuras)
+  const creditAccounts = accounts.filter((acc) => acc.type === 'CREDIT');
+  const openBillByAccountId = new Map<string, string | null>();
+  const creditCards: BankCreditCard[] = [];
 
-  // Salvar/atualizar conexão com todos os cartões encontrados
+  for (const acc of creditAccounts) {
+    const bankLabel = resolveInstitutionName(
+        connectorName,
+        acc.name,
+        acc.marketingName
+    );
+    const { openBillAmount, openBillId } = await fetchCurrentMonthBill(
+        acc.id,
+        acc.creditData?.balanceDueDate,
+        headers
+    );
+    openBillByAccountId.set(acc.id, openBillId);
+
+    creditCards.push({
+      accountId: acc.id,
+      name: bankLabel,
+      balance: Math.abs(Number(acc.balance || 0)),
+      openBillAmount,
+      openBillId,
+      creditLimit:
+          acc.creditData?.creditLimit != null ? Number(acc.creditData.creditLimit) : null,
+      availableCreditLimit:
+          acc.creditData?.availableCreditLimit != null
+              ? Number(acc.creditData.availableCreditLimit)
+              : null,
+      dueDate: formatPluggyShortDate(acc.creditData?.balanceDueDate),
+      closeDate: formatPluggyShortDate(acc.creditData?.balanceCloseDate),
+      brand: acc.creditData?.brand || null,
+      level: acc.creditData?.level || null,
+    });
+  }
+
   const { error: connErr } = await supabaseAdmin.from('finago_bank_connections').upsert({
     item_id: itemId,
     connector_name: connectorName,
@@ -299,6 +395,16 @@ export async function syncPluggyItem(
   const claimedManualIds = new Set<string>();
   const existingInvoicePayments = (existingRows || []).filter((r) => r.kind === 'invoice_payment');
 
+  const todayISO = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+  }).format(new Date());
+  const [curYearStr, curMonthStr] = todayISO.split('-');
+  const lastDayOfCurMonth = new Date(Number(curYearStr), Number(curMonthStr), 0).getDate();
+  const endOfCurrentMonthISO = `${curYearStr}-${curMonthStr}-${String(lastDayOfCurMonth).padStart(
+      2,
+      '0'
+  )}`;
+
   const fromDateObj = new Date(Date.now() - 35 * 24 * 60 * 60 * 1000);
   const fromDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
@@ -323,6 +429,7 @@ export async function syncPluggyItem(
         acc.name,
         acc.marketingName
     );
+    const openBillId = openBillByAccountId.get(acc.id) || null;
 
     const txRes: Response = await fetch(
         `${PLUGGY_BASE_URL}/transactions?accountId=${acc.id}&pageSize=100`,
@@ -343,7 +450,19 @@ export async function syncPluggyItem(
         timeZone: 'America/Sao_Paulo',
       }).format(rawDate);
 
-      if (txDate < fromDate) continue;
+      // Ignora transações fora da janela passada ou lançamentos futuros de parcelas
+      if (txDate < fromDate || txDate > endOfCurrentMonthISO) continue;
+
+      // Se o cartão informou a fatura aberta atual e a transação pertence a uma fatura futura, ignora
+      if (
+          acc.type === 'CREDIT' &&
+          openBillId &&
+          tx.creditCardMetadata?.billId &&
+          tx.creditCardMetadata.billId !== openBillId &&
+          txDate > todayISO
+      ) {
+        continue;
+      }
 
       const txTime = new Intl.DateTimeFormat('pt-BR', {
         timeZone: 'America/Sao_Paulo',

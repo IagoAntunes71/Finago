@@ -54,7 +54,7 @@ const API_TOKEN = process.env.NEXT_PUBLIC_FINAGO_TOKEN || '';
 const SPRING_SNAPPY = { type: 'spring' as const, stiffness: 380, damping: 30 };
 const SPRING_GENTLE = { type: 'spring' as const, stiffness: 280, damping: 28 };
 
-const BANK_ACCENT_COLORS = ['#22C55E', '#A78BFA', '#38BDF8', '#F59E0B', '#F472B6'];
+const BANK_ACCENT_COLORS = ['#22C55E', '#38BDF8', '#F59E0B', '#F472B6'];
 
 const DEFAULT_CONFIG: BudgetConfig = {
   userName: 'Iago',
@@ -93,6 +93,149 @@ interface BankInvoiceSummary {
   availableLimit: number | null;
   dueDate: string;
   cardTransactions: Transaction[];
+}
+
+function normalizeBankDisplayName(rawName?: string | null): string {
+  const clean = String(rawName || '').trim();
+  if (!clean) return '';
+  const norm = clean
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+  if (
+      norm === 'gold' ||
+      norm === 'cartao gold' ||
+      norm.includes('nubank') ||
+      norm.includes('nu pagamentos') ||
+      norm.includes('ultravioleta') ||
+      norm.includes('roxinho')
+  ) {
+    return 'Nubank';
+  }
+  if (norm.includes('mercado pago') || norm.includes('mercadopago')) {
+    return 'Mercado Pago';
+  }
+  if (norm.includes('neon')) {
+    return 'Neon';
+  }
+  return clean;
+}
+
+function getBankAccentColor(bankName: string, fallbackIndex = 0): string {
+  const norm = normalizeBankDisplayName(bankName).toLowerCase();
+  if (norm === 'nubank') return '#9333EA';
+  if (norm === 'mercado pago') return '#009EE3';
+  if (norm === 'neon') return '#00E5FF';
+  return BANK_ACCENT_COLORS[fallbackIndex % BANK_ACCENT_COLORS.length];
+}
+
+function BankBrandIcon({
+                         bankName,
+                         size = 'md',
+                       }: {
+  bankName: string;
+  size?: 'sm' | 'md';
+}) {
+  const normalized = normalizeBankDisplayName(bankName).toLowerCase();
+  const dimensions = size === 'sm' ? 'h-5 w-5 rounded-md' : 'h-8 w-8 rounded-xl';
+
+  if (normalized === 'nubank') {
+    return (
+        <div
+            className={`flex ${dimensions} shrink-0 items-center justify-center bg-[#820AD1] text-white shadow-[0_4px_12px_rgba(130,10,209,0.45)]`}
+            title="Nubank"
+        >
+          <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              className={size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'}
+          >
+            <path
+                d="M4.2 17.5V10.4C4.2 7.8 6.1 6 8.4 6C10.7 6 12.2 7.6 12.2 10.2V17.5"
+                stroke="currentColor"
+                strokeWidth="2.3"
+                strokeLinecap="round"
+            />
+            <path
+                d="M11.8 6.5V13.6C11.8 16.2 13.7 18 16 18C18.3 18 19.8 16.4 19.8 13.8V6.5"
+                stroke="currentColor"
+                strokeWidth="2.3"
+                strokeLinecap="round"
+            />
+          </svg>
+        </div>
+    );
+  }
+
+  if (normalized === 'mercado pago') {
+    return (
+        <div
+            className={`flex ${dimensions} shrink-0 items-center justify-center bg-[#009EE3] text-white shadow-[0_4px_12px_rgba(0,158,227,0.45)]`}
+            title="Mercado Pago"
+        >
+          <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              className={size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'}
+          >
+            <ellipse
+                cx="12"
+                cy="12"
+                rx="9.2"
+                ry="6.4"
+                stroke="currentColor"
+                strokeWidth="1.9"
+            />
+            <path
+                d="M7.6 12.2L10.3 10.2C11.1 9.6 12.1 9.7 12.8 10.3L14.2 11.5C14.8 12 15.7 12 16.3 11.4L17 10.8"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+            <path
+                d="M8.8 13.5L10.8 14.7C11.5 15.1 12.4 15.1 13.1 14.6L15.4 13"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+          </svg>
+        </div>
+    );
+  }
+
+  if (normalized === 'neon') {
+    return (
+        <div
+            className={`flex ${dimensions} shrink-0 items-center justify-center bg-[#00B8D4] text-[#051B24] shadow-[0_4px_12px_rgba(0,229,255,0.35)]`}
+            title="Neon"
+        >
+          <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              className={size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'}
+          >
+            <path
+                d="M6.5 17.5V6.5L17.5 17.5V6.5"
+                stroke="currentColor"
+                strokeWidth="2.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+          </svg>
+        </div>
+    );
+  }
+
+  return (
+      <div
+          className={`flex ${dimensions} shrink-0 items-center justify-center border border-white/10 bg-white/[0.06] text-[#9CA8A0]`}
+      >
+        <CreditCard className={size === 'sm' ? 'h-3 w-3' : 'h-4 w-4'} strokeWidth={1.8} />
+      </div>
+  );
 }
 
 const CATEGORY_META: Record<
@@ -363,7 +506,7 @@ function InvoiceProgressRing({ percent }: { percent: number }) {
             cy={size / 2}
             r={radius}
             fill="none"
-            stroke="#38BDF8"
+            stroke="#009EE3"
             strokeWidth={strokeWidth}
             strokeLinecap="round"
             strokeDasharray={circumference}
@@ -414,6 +557,7 @@ function SwipeableTransactionRow({
 }) {
   const catMeta = CATEGORY_META[tx.category] || CATEGORY_META.other;
   const [isSwipedOpen, setIsSwipedOpen] = useState(false);
+  const displayBank = normalizeBankDisplayName(tx.bankName);
 
   return (
       <motion.div
@@ -484,9 +628,13 @@ function SwipeableTransactionRow({
                         : tx.method}
               </span>
 
-                {tx.bankName && (
-                    <span className="rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-medium text-[#9CA8A0]">
-                  {tx.bankName}
+                {displayBank && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-medium text-[#9CA8A0]">
+                  <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: getBankAccentColor(displayBank) }}
+                  />
+                      {displayBank}
                 </span>
                 )}
 
@@ -687,7 +835,7 @@ export default function FinagoApp() {
       sparklineValues.push(0, 0, 0, 0, 0, 0, 0);
     }
 
-    // Fatura individual por cartão/instituição (separa Mercado Pago, Nubank e Neon dentro do MeuPluggy)
+    // Fatura do Mês individual por cartão (Nubank, Mercado Pago, Neon) — sem limite reservado de parcelas futuras
     const bankInvoices: BankInvoiceSummary[] = [];
     let colorIdx = 0;
 
@@ -698,14 +846,15 @@ export default function FinagoApp() {
 
       if (cards.length > 0) {
         for (const card of cards) {
-          const color = BANK_ACCENT_COLORS[colorIdx % BANK_ACCENT_COLORS.length];
+          const cardBankName = normalizeBankDisplayName(card.name || conn.connector_name);
+          const color = getBankAccentColor(cardBankName, colorIdx);
           colorIdx += 1;
 
-          const cardBankName = card.name || conn.connector_name;
           const cardTxs = monthTransactions.filter((t) => {
             const isCardOrPay = t.method === 'Cartão' || t.kind === 'invoice_payment';
             if (!isCardOrPay) return false;
-            if (t.bankName && t.bankName.toLowerCase() === cardBankName.toLowerCase()) {
+            const txBank = normalizeBankDisplayName(t.bankName);
+            if (txBank && txBank.toLowerCase() === cardBankName.toLowerCase()) {
               return true;
             }
             if (cards.length === 1 && t.itemId === conn.item_id) {
@@ -721,9 +870,14 @@ export default function FinagoApp() {
               .filter((t) => t.kind === 'invoice_payment')
               .reduce((sum, t) => sum + t.amount, 0);
 
-          const computed = Math.max(0, charges - payments);
-          const official = Number(card.balance || 0);
-          const invoiceAmount = official > 0 ? official : computed;
+          const computedMonthInvoice = Math.max(0, charges - payments);
+          // Usa a fatura aberta do mês (openBillAmount) quando disponível; nunca usa acc.balance (limite reservado futuro)
+          const officialMonthBill =
+              card.openBillAmount != null && Number(card.openBillAmount) > 0
+                  ? Number(card.openBillAmount)
+                  : null;
+          const invoiceAmount =
+              officialMonthBill !== null ? officialMonthBill : computedMonthInvoice;
 
           bankInvoices.push({
             cardKey: `${conn.item_id}-${card.accountId}`,
@@ -741,12 +895,14 @@ export default function FinagoApp() {
           });
         }
       } else {
-        const color = BANK_ACCENT_COLORS[colorIdx % BANK_ACCENT_COLORS.length];
+        const displayConnName = normalizeBankDisplayName(conn.connector_name);
+        const color = getBankAccentColor(displayConnName, colorIdx);
         colorIdx += 1;
 
         const connTxs = monthTransactions.filter(
             (t) =>
-                (t.itemId === conn.item_id || t.bankName === conn.connector_name) &&
+                (t.itemId === conn.item_id ||
+                    normalizeBankDisplayName(t.bankName) === displayConnName) &&
                 (t.method === 'Cartão' || t.kind === 'invoice_payment')
         );
         const charges = connTxs
@@ -759,7 +915,7 @@ export default function FinagoApp() {
         bankInvoices.push({
           cardKey: conn.item_id,
           itemId: conn.item_id,
-          bankName: conn.connector_name,
+          bankName: displayConnName,
           viaAggregator: null,
           color,
           invoiceAmount: Math.max(0, charges - payments),
@@ -777,8 +933,13 @@ export default function FinagoApp() {
     const unlinkedCardTxs = monthTransactions.filter((t) => {
       const isCardOrPay = t.method === 'Cartão' || t.kind === 'invoice_payment';
       if (!isCardOrPay) return false;
-      if (t.bankName && knownBankNames.has(t.bankName.toLowerCase())) return false;
-      if (t.itemId && connectedItemIds.has(t.itemId) && bankInvoices.some((b) => b.itemId === t.itemId)) {
+      const txBank = normalizeBankDisplayName(t.bankName);
+      if (txBank && knownBankNames.has(txBank.toLowerCase())) return false;
+      if (
+          t.itemId &&
+          connectedItemIds.has(t.itemId) &&
+          bankInvoices.some((b) => b.itemId === t.itemId)
+      ) {
         return false;
       }
       return true;
@@ -932,7 +1093,7 @@ export default function FinagoApp() {
       const totalImported = results.reduce((sum, r) => sum + (r.importedCount || 0), 0);
       const totalAccounts = results.reduce((sum, r) => sum + (r.accountsCount || 0), 0);
       pushToast(
-          'Open Finance atualizado',
+          'Faturas do mês atualizadas',
           `${totalAccounts} conta(s)/cartão(ões) · ${totalImported} lançamento(s)`,
           'success'
       );
@@ -1338,8 +1499,8 @@ export default function FinagoApp() {
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-1.5 text-xs font-medium text-[#9CA8A0]">
-                          <span className="h-2 w-2 rounded-full bg-sky-400 shadow-[0_0_8px_#38BDF8]" />
-                          Fatura total
+                          <span className="h-2 w-2 rounded-full bg-[#009EE3] shadow-[0_0_8px_#009EE3]" />
+                          Crédito do mês
                         </div>
                         <ArrowUpRight className="h-3.5 w-3.5 text-[#6E7771] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[#F5F7F5]" />
                       </div>
@@ -1349,7 +1510,7 @@ export default function FinagoApp() {
                       </div>
 
                       <div className="mt-2.5 flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-sky-400">
+                    <span className="text-[11px] font-medium text-[#009EE3]">
                       {metrics.bankInvoices.length > 0
                           ? `Ver ${metrics.bankInvoices.length} ${
                               metrics.bankInvoices.length === 1 ? 'fatura' : 'faturas'
@@ -1560,26 +1721,29 @@ export default function FinagoApp() {
                               </p>
                           ) : (
                               <div className="divide-y divide-white/[0.05]">
-                                {filteredCategoryTransactions.map((tx) => (
-                                    <div
-                                        key={tx.id}
-                                        onClick={() => setEditingTx(tx)}
-                                        className="flex cursor-pointer items-center justify-between py-2.5 transition-colors hover:bg-white/[0.02]"
-                                    >
-                                      <div className="min-w-0 pr-3">
-                                        <p className="truncate text-xs font-semibold text-[#F5F7F5]">
-                                          {tx.title}
-                                        </p>
-                                        <p className="font-mono text-[11px] text-[#9CA8A0]">
-                                          {tx.bankName ? `${tx.bankName} · ` : ''}
-                                          {tx.method} · {tx.date.split('-').slice(1).reverse().join('/')}
-                                        </p>
+                                {filteredCategoryTransactions.map((tx) => {
+                                  const txBank = normalizeBankDisplayName(tx.bankName);
+                                  return (
+                                      <div
+                                          key={tx.id}
+                                          onClick={() => setEditingTx(tx)}
+                                          className="flex cursor-pointer items-center justify-between py-2.5 transition-colors hover:bg-white/[0.02]"
+                                      >
+                                        <div className="min-w-0 pr-3">
+                                          <p className="truncate text-xs font-semibold text-[#F5F7F5]">
+                                            {tx.title}
+                                          </p>
+                                          <p className="font-mono text-[11px] text-[#9CA8A0]">
+                                            {txBank ? `${txBank} · ` : ''}
+                                            {tx.method} · {tx.date.split('-').slice(1).reverse().join('/')}
+                                          </p>
+                                        </div>
+                                        <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-[#F5F7F5]">
+                                {formatBRL(tx.amount)}
+                              </span>
                                       </div>
-                                      <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-[#F5F7F5]">
-                              {formatBRL(tx.amount)}
-                            </span>
-                                    </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                           )}
                         </motion.section>
@@ -1589,7 +1753,7 @@ export default function FinagoApp() {
             )}
 
             {/* ====================================================================
-              ABA 3: BANCOS & FATURAS (TOTAL CONSOLIDADO + INDIVIDUAL POR CARTÃO)
+              ABA 3: BANCOS & FATURAS DO MÊS (NUBANK, MERCADO PAGO, NEON)
               ==================================================================== */}
             {activeTab === 'cartoes' && (
                 <motion.div
@@ -1600,26 +1764,28 @@ export default function FinagoApp() {
                     transition={SPRING_GENTLE}
                     className="space-y-4"
                 >
-                  {/* CARD 1: FATURA TOTAL CONSOLIDADA */}
+                  {/* CARD 1: CRÉDITO DO MÊS CONSOLIDADO */}
                   <section className="finago-surface-1 space-y-4 rounded-[24px] p-5">
                     <div className="flex items-center justify-between">
                       <div>
                         <h2 className="text-base font-bold text-[#F5F7F5]">
-                          Fatura Consolidada Total
+                          Crédito do Mês Consolidado
                         </h2>
                         <p className="text-[11px] text-[#9CA8A0]">
-                          Soma dos cartões nos seus {metrics.activeBanksCount}{' '}
-                          {metrics.activeBanksCount === 1 ? 'banco' : 'bancos'}
+                          Fatura atual nos seus {metrics.activeBanksCount}{' '}
+                          {metrics.activeBanksCount === 1 ? 'banco' : 'bancos'} (sem parcelas futuras)
                         </p>
                       </div>
-                      <span className="rounded-full border border-sky-400/25 bg-sky-400/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-sky-300">
+                      <span className="rounded-full border border-[#009EE3]/30 bg-[#009EE3]/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#38BDF8]">
                     {metrics.bankInvoices.length}{' '}
                         {metrics.bankInvoices.length === 1 ? 'fatura' : 'faturas'}
                   </span>
                     </div>
 
                     <div className="finago-surface-2 rounded-2xl p-4">
-                      <p className="text-xs font-medium text-[#9CA8A0]">Total em aberto no crédito</p>
+                      <p className="text-xs font-medium text-[#9CA8A0]">
+                        Total das faturas de {dateInfo.monthLabel}
+                      </p>
                       <div className="mt-1.5">
                         <SplitCurrencyTicker value={metrics.currentInvoice} size="card" />
                       </div>
@@ -1705,12 +1871,12 @@ export default function FinagoApp() {
                     </motion.button>
                   </section>
 
-                  {/* CARD 2: FATURA INDIVIDUAL POR BANCO */}
+                  {/* CARD 2: FATURA DO MÊS POR BANCO */}
                   <section className="finago-surface-1 space-y-3 rounded-[24px] p-5">
                     <div>
                       <h3 className="text-base font-bold text-[#F5F7F5]">Fatura por Banco</h3>
                       <p className="text-xs text-[#9CA8A0]">
-                        Toque em um cartão para expandir as compras daquele banco.
+                        Exibindo apenas o crédito utilizado neste mês. Toque para ver as compras.
                       </p>
                     </div>
 
@@ -1724,10 +1890,13 @@ export default function FinagoApp() {
                         <div className="space-y-2.5">
                           {metrics.bankInvoices.map((bank, idx) => {
                             const isExpanded = expandedCardKey === bank.cardKey;
-                            const limitPercent =
+                            const monthPercentOfLimit =
                                 bank.creditLimit && bank.creditLimit > 0
                                     ? Math.min(100, (bank.invoiceAmount / bank.creditLimit) * 100)
                                     : null;
+
+                            const isNubank = bank.bankName.toLowerCase() === 'nubank';
+                            const isMercadoPago = bank.bankName.toLowerCase() === 'mercado pago';
 
                             return (
                                 <motion.div
@@ -1735,7 +1904,13 @@ export default function FinagoApp() {
                                     initial={{ opacity: 0, y: 10 }}
                                     animate={{ opacity: 1, y: 0 }}
                                     transition={{ ...SPRING_SNAPPY, delay: idx * 0.05 }}
-                                    className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#1A211D]"
+                                    className={`overflow-hidden rounded-2xl border bg-[#1A211D] ${
+                                        isNubank
+                                            ? 'border-[#820AD1]/45'
+                                            : isMercadoPago
+                                                ? 'border-[#009EE3]/45'
+                                                : 'border-white/[0.08]'
+                                    }`}
                                 >
                                   <button
                                       type="button"
@@ -1744,33 +1919,33 @@ export default function FinagoApp() {
                                       }
                                       className="flex w-full items-center justify-between p-4 text-left transition-colors hover:bg-white/[0.02]"
                                   >
-                                    <div className="min-w-0 pr-3">
-                                      <div className="flex items-center gap-2">
-                                <span
-                                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                    style={{ backgroundColor: bank.color }}
-                                />
-                                        <p className="truncate text-sm font-bold text-[#F5F7F5]">
-                                          {bank.bankName}
-                                        </p>
-                                        {bank.viaAggregator && (
-                                            <span className="rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-[#9CA8A0]">
-                                    {bank.viaAggregator}
-                                  </span>
-                                        )}
-                                      </div>
+                                    <div className="flex min-w-0 items-center gap-3 pr-3">
+                                      <BankBrandIcon bankName={bank.bankName} size="md" />
 
-                                      <p className="mt-1 font-mono text-[11px] text-[#9CA8A0]">
-                                        Vence {bank.dueDate}
-                                      </p>
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-2">
+                                          <p className="truncate text-sm font-bold text-[#F5F7F5]">
+                                            {bank.bankName}
+                                          </p>
+                                          {bank.viaAggregator && (
+                                              <span className="rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-[#9CA8A0]">
+                                      {bank.viaAggregator}
+                                    </span>
+                                          )}
+                                        </div>
+
+                                        <p className="mt-0.5 font-mono text-[11px] text-[#9CA8A0]">
+                                          Fatura do mês · Vence {bank.dueDate}
+                                        </p>
+                                      </div>
                                     </div>
 
                                     <div className="flex shrink-0 items-center gap-2.5">
                                       <div className="text-right">
                                         <SplitCurrencyTicker value={bank.invoiceAmount} size="compact" />
-                                        {limitPercent !== null && (
+                                        {monthPercentOfLimit !== null && (
                                             <p className="mt-1 font-mono text-[10px] text-[#6E7771]">
-                                              {limitPercent.toFixed(0)}% do limite
+                                              {monthPercentOfLimit.toFixed(0)}% do limite
                                             </p>
                                         )}
                                       </div>
@@ -1783,12 +1958,12 @@ export default function FinagoApp() {
                                     </div>
                                   </button>
 
-                                  {limitPercent !== null && (
+                                  {monthPercentOfLimit !== null && (
                                       <div className="px-4 pb-3">
                                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
                                           <motion.div
                                               initial={{ width: 0 }}
-                                              animate={{ width: `${limitPercent}%` }}
+                                              animate={{ width: `${monthPercentOfLimit}%` }}
                                               transition={{ duration: 0.7, ease: 'easeOut' }}
                                               style={{ backgroundColor: bank.color }}
                                               className="h-full rounded-full"
@@ -1817,7 +1992,7 @@ export default function FinagoApp() {
                                         >
                                           <div className="mb-2 flex items-center justify-between">
                                   <span className="text-[11px] font-semibold text-[#9CA8A0]">
-                                    Movimentações no cartão ({bank.cardTransactions.length})
+                                    Compras no mês ({bank.cardTransactions.length})
                                   </span>
                                             {bank.itemId !== 'unlinked-cards' && (
                                                 <button
@@ -1910,9 +2085,9 @@ export default function FinagoApp() {
                     </div>
 
                     <p className="text-xs leading-relaxed text-[#9CA8A0]">
-                      Se você usa o <strong className="text-[#F5F7F5]">MeuPluggy</strong>, clique em{' '}
-                      <strong className="text-[#22C55E]">Gerenciar</strong> ao lado dele para marcar
-                      Nubank e Neon, ou conecte cada banco diretamente abaixo.
+                      Clique em <strong className="text-[#22C55E]">Gerenciar</strong> ao lado do{' '}
+                      <strong className="text-[#F5F7F5]">MeuPluggy</strong> para marcar o Neon ou
+                      atualizar consentimentos.
                     </p>
 
                     {connections.length > 0 && (
@@ -1922,12 +2097,11 @@ export default function FinagoApp() {
                                   key={conn.item_id}
                                   className="flex items-center justify-between px-4 py-3"
                               >
-                                <div className="min-w-0 pr-2 flex items-center gap-3">
+                                <div className="flex min-w-0 items-center gap-3 pr-2">
                           <span
                               className="h-2.5 w-2.5 shrink-0 rounded-full"
                               style={{
-                                backgroundColor:
-                                    BANK_ACCENT_COLORS[idx % BANK_ACCENT_COLORS.length],
+                                backgroundColor: getBankAccentColor(conn.connector_name, idx),
                               }}
                           />
                                   <div className="min-w-0">
@@ -1936,7 +2110,9 @@ export default function FinagoApp() {
                                     </p>
                                     <p className="truncate text-[11px] text-[#9CA8A0]">
                                       {Array.isArray(conn.credit_cards) && conn.credit_cards.length > 0
-                                          ? conn.credit_cards.map((c) => c.name).join(', ')
+                                          ? conn.credit_cards
+                                              .map((c) => normalizeBankDisplayName(c.name))
+                                              .join(', ')
                                           : conn.status === 'UPDATED'
                                               ? 'Conectado'
                                               : conn.status}
@@ -1950,7 +2126,6 @@ export default function FinagoApp() {
                                       onClick={() => handleOpenPluggyConnect(conn.item_id)}
                                       disabled={syncingBanks}
                                       className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[11px] font-semibold text-[#9CA8A0] transition-colors hover:border-[#22C55E]/40 hover:text-[#22C55E]"
-                                      title="Autorizar ou atualizar bancos nesta conexão"
                                   >
                                     <Settings2 className="h-3 w-3" />
                                     Gerenciar
@@ -2383,8 +2558,10 @@ export default function FinagoApp() {
                       <p className="truncate text-base font-bold text-[#F5F7F5]">{editingTx.title}</p>
                       <p className="mt-0.5 font-mono text-xs text-[#9CA8A0]">
                         {formatBRL(editingTx.amount)}
-                        {editingTx.bankName ? ` · ${editingTx.bankName}` : ''} · {editingTx.method} ·{' '}
-                        {editingTx.date.split('-').reverse().join('/')}
+                        {editingTx.bankName
+                            ? ` · ${normalizeBankDisplayName(editingTx.bankName)}`
+                            : ''}{' '}
+                        · {editingTx.method} · {editingTx.date.split('-').reverse().join('/')}
                       </p>
                     </div>
                     <button
