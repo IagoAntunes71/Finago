@@ -32,7 +32,10 @@ import {
   AlertCircle,
   Sparkles,
   ChevronDown,
+  ChevronRight,
   Settings2,
+  Pencil,
+  Wallet,
 } from 'lucide-react';
 import {
   BankConnection,
@@ -92,6 +95,7 @@ interface BankInvoiceSummary {
   creditLimit: number | null;
   availableLimit: number | null;
   dueDate: string;
+  isQuitacaoCard?: boolean;
   cardTransactions: Transaction[];
 }
 
@@ -127,6 +131,7 @@ function getBankAccentColor(bankName: string, fallbackIndex = 0): string {
   if (norm === 'nubank') return '#9333EA';
   if (norm === 'mercado pago') return '#009EE3';
   if (norm === 'neon') return '#00E5FF';
+  if (norm === 'quitação' || norm === 'quitacao') return '#22C55E';
   return BANK_ACCENT_COLORS[fallbackIndex % BANK_ACCENT_COLORS.length];
 }
 
@@ -225,6 +230,17 @@ function BankBrandIcon({
                 strokeLinejoin="round"
             />
           </svg>
+        </div>
+    );
+  }
+
+  if (normalized === 'quitação' || normalized === 'quitacao') {
+    return (
+        <div
+            className={`flex ${dimensions} shrink-0 items-center justify-center border border-[#22C55E]/35 bg-[#22C55E]/15 text-[#22C55E]`}
+            title="Quitação"
+        >
+          <CheckCircle2 className={size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'} strokeWidth={2} />
         </div>
     );
   }
@@ -686,6 +702,11 @@ export default function FinagoApp() {
   const [dateInfo, setDateInfo] = useState<DateInfo>(INITIAL_DATE_INFO);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
+  // Sub-painel ativo dentro do Perfil ('menu' | 'banks' | 'limits' | 'account')
+  const [profileSection, setProfileSection] = useState<'menu' | 'banks' | 'limits' | 'account'>(
+      'menu'
+  );
+
   // Estados Open Finance (Pluggy)
   const [connectToken, setConnectToken] = useState<string | null>(null);
   const [connections, setConnections] = useState<BankConnection[]>([]);
@@ -700,6 +721,7 @@ export default function FinagoApp() {
   const [selectedBankLabel, setSelectedBankLabel] = useState<string>('');
 
   const toastTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const profileImportInputRef = useRef<HTMLInputElement | null>(null);
 
   const pushToast = useCallback(
       (titleText: string, subtitleText?: string, variant: ToastMessage['variant'] = 'success') => {
@@ -835,7 +857,7 @@ export default function FinagoApp() {
       sparklineValues.push(0, 0, 0, 0, 0, 0, 0);
     }
 
-    // Fatura do Mês individual por cartão (Nubank, Mercado Pago, Neon) — sem limite reservado de parcelas futuras
+    // Fatura do Mês individual por cartão (Nubank, Mercado Pago, Neon) — mesmo quando estiver em aberto
     const bankInvoices: BankInvoiceSummary[] = [];
     let colorIdx = 0;
 
@@ -850,9 +872,9 @@ export default function FinagoApp() {
           const color = getBankAccentColor(cardBankName, colorIdx);
           colorIdx += 1;
 
+          // Apenas compras de crédito vinculadas a este banco (pagamentos ficam no card Quitação)
           const cardTxs = monthTransactions.filter((t) => {
-            const isCardOrPay = t.method === 'Cartão' || t.kind === 'invoice_payment';
-            if (!isCardOrPay) return false;
+            if (t.kind !== 'expense' || t.method !== 'Cartão') return false;
             const txBank = normalizeBankDisplayName(t.bankName);
             if (txBank && txBank.toLowerCase() === cardBankName.toLowerCase()) {
               return true;
@@ -863,21 +885,24 @@ export default function FinagoApp() {
             return false;
           });
 
-          const charges = cardTxs
-              .filter((t) => t.kind === 'expense' && t.method === 'Cartão')
-              .reduce((sum, t) => sum + t.amount, 0);
-          const payments = cardTxs
-              .filter((t) => t.kind === 'invoice_payment')
-              .reduce((sum, t) => sum + t.amount, 0);
+          const computedMonthCharges = cardTxs.reduce((sum, t) => sum + t.amount, 0);
 
-          const computedMonthInvoice = Math.max(0, charges - payments);
-          // Usa a fatura aberta do mês (openBillAmount) quando disponível; nunca usa acc.balance (limite reservado futuro)
+          // 1. Se existe fatura oficial do mês atual (openBillAmount > 0), usa ela (ex: Nubank)
+          // 2. Se a fatura ainda está em aberto e não fechou (ex: Mercado Pago), usa openCycleAmount ou o saldo em aberto sem parcelas futuras
           const officialMonthBill =
               card.openBillAmount != null && Number(card.openBillAmount) > 0
                   ? Number(card.openBillAmount)
                   : null;
+
+          const openCycleFallback =
+              card.openCycleAmount != null && Number(card.openCycleAmount) > 0
+                  ? Number(card.openCycleAmount)
+                  : computedMonthCharges > 0
+                      ? computedMonthCharges
+                      : Math.max(0, Number(card.balance || 0));
+
           const invoiceAmount =
-              officialMonthBill !== null ? officialMonthBill : computedMonthInvoice;
+              officialMonthBill !== null ? officialMonthBill : openCycleFallback;
 
           bankInvoices.push({
             cardKey: `${conn.item_id}-${card.accountId}`,
@@ -890,7 +915,7 @@ export default function FinagoApp() {
                 card.creditLimit != null && card.creditLimit > 0 ? Number(card.creditLimit) : null,
             availableLimit:
                 card.availableCreditLimit != null ? Number(card.availableCreditLimit) : null,
-            dueDate: card.dueDate || config.invoiceDueDate,
+            dueDate: card.dueDate || 'Em aberto',
             cardTransactions: cardTxs,
           });
         }
@@ -903,14 +928,10 @@ export default function FinagoApp() {
             (t) =>
                 (t.itemId === conn.item_id ||
                     normalizeBankDisplayName(t.bankName) === displayConnName) &&
-                (t.method === 'Cartão' || t.kind === 'invoice_payment')
+                t.kind === 'expense' &&
+                t.method === 'Cartão'
         );
-        const charges = connTxs
-            .filter((t) => t.kind === 'expense' && t.method === 'Cartão')
-            .reduce((sum, t) => sum + t.amount, 0);
-        const payments = connTxs
-            .filter((t) => t.kind === 'invoice_payment')
-            .reduce((sum, t) => sum + t.amount, 0);
+        const charges = connTxs.reduce((sum, t) => sum + t.amount, 0);
 
         bankInvoices.push({
           cardKey: conn.item_id,
@@ -918,7 +939,7 @@ export default function FinagoApp() {
           bankName: displayConnName,
           viaAggregator: null,
           color,
-          invoiceAmount: Math.max(0, charges - payments),
+          invoiceAmount: charges,
           creditLimit: null,
           availableLimit: null,
           dueDate: config.invoiceDueDate,
@@ -927,71 +948,51 @@ export default function FinagoApp() {
       }
     }
 
-    const knownBankNames = new Set(bankInvoices.map((b) => b.bankName.toLowerCase()));
-    const connectedItemIds = new Set(connections.map((c) => c.item_id));
-
-    const unlinkedCardTxs = monthTransactions.filter((t) => {
-      const isCardOrPay = t.method === 'Cartão' || t.kind === 'invoice_payment';
-      if (!isCardOrPay) return false;
-      const txBank = normalizeBankDisplayName(t.bankName);
-      if (txBank && knownBankNames.has(txBank.toLowerCase())) return false;
-      if (
-          t.itemId &&
-          connectedItemIds.has(t.itemId) &&
-          bankInvoices.some((b) => b.itemId === t.itemId)
-      ) {
-        return false;
-      }
-      return true;
-    });
-
-    const unlinkedCharges = unlinkedCardTxs
-        .filter((t) => t.kind === 'expense' && t.method === 'Cartão')
-        .reduce((sum, t) => sum + t.amount, 0);
-    const unlinkedPayments = unlinkedCardTxs
-        .filter((t) => t.kind === 'invoice_payment')
-        .reduce((sum, t) => sum + t.amount, 0);
-    const unlinkedInvoiceAmount = Math.max(
-        0,
-        config.initialInvoiceAmount + unlinkedCharges - unlinkedPayments
+    // Card "Quitação": reúne EXCLUSIVAMENTE os pagamentos de fatura (kind === 'invoice_payment')
+    const quitacaoTransactions = monthTransactions.filter(
+        (t) => t.kind === 'invoice_payment'
     );
+    const totalQuitacao = quitacaoTransactions.reduce((sum, t) => sum + t.amount, 0);
 
-    if (unlinkedInvoiceAmount > 0 || unlinkedCardTxs.length > 0) {
+    if (quitacaoTransactions.length > 0 || totalQuitacao > 0) {
       bankInvoices.push({
-        cardKey: 'unlinked-cards',
-        itemId: 'unlinked-cards',
-        bankName: bankInvoices.length > 0 ? 'Outros / Manual' : 'Cartão Principal',
+        cardKey: 'quitacao-faturas',
+        itemId: 'quitacao-faturas',
+        bankName: 'Quitação',
         viaAggregator: null,
-        color: '#94A3B8',
-        invoiceAmount: unlinkedInvoiceAmount,
+        color: '#22C55E',
+        invoiceAmount: totalQuitacao,
         creditLimit: null,
         availableLimit: null,
         dueDate: config.invoiceDueDate,
-        cardTransactions: unlinkedCardTxs,
+        isQuitacaoCard: true,
+        cardTransactions: quitacaoTransactions,
       });
     }
 
-    const totalBanksInvoice = bankInvoices.reduce((sum, b) => sum + b.invoiceAmount, 0);
+    const totalCardsGross = bankInvoices
+        .filter((b) => !b.isQuitacaoCard)
+        .reduce((sum, b) => sum + b.invoiceAmount, 0);
 
     const cardCharges = monthExpenses
         .filter((t) => t.method === 'Cartão')
         .reduce((acc, t) => acc + t.amount, 0);
-    const invoicePayments = monthTransactions
-        .filter((t) => t.kind === 'invoice_payment')
-        .reduce((acc, t) => acc + t.amount, 0);
     const fallbackInvoice = Math.max(
         0,
-        config.initialInvoiceAmount + cardCharges - invoicePayments
+        config.initialInvoiceAmount + cardCharges - totalQuitacao
     );
 
-    const currentInvoice = bankInvoices.length > 0 ? totalBanksInvoice : fallbackInvoice;
+    const currentInvoice =
+        bankInvoices.some((b) => !b.isQuitacaoCard)
+            ? Math.max(0, totalCardsGross - totalQuitacao)
+            : fallbackInvoice;
 
     const invoiceShareOfBudget =
         config.monthlyBudget > 0 ? Math.min(100, (currentInvoice / config.monthlyBudget) * 100) : 0;
 
     const activeBanksCount = Math.max(
         connections.length,
-        bankInvoices.filter((b) => b.itemId !== 'unlinked-cards').length
+        bankInvoices.filter((b) => !b.isQuitacaoCard).length
     );
 
     const categoryTotals: Record<CategoryType, number> = {
@@ -1035,6 +1036,7 @@ export default function FinagoApp() {
       spentToday,
       sparklineValues,
       currentInvoice,
+      totalQuitacao,
       invoiceShareOfBudget,
       bankInvoices,
       activeBanksCount,
@@ -1093,7 +1095,7 @@ export default function FinagoApp() {
       const totalImported = results.reduce((sum, r) => sum + (r.importedCount || 0), 0);
       const totalAccounts = results.reduce((sum, r) => sum + (r.accountsCount || 0), 0);
       pushToast(
-          'Faturas do mês atualizadas',
+          'Faturas atualizadas',
           `${totalAccounts} conta(s)/cartão(ões) · ${totalImported} lançamento(s)`,
           'success'
       );
@@ -1117,7 +1119,7 @@ export default function FinagoApp() {
     if (!title.trim() || isNaN(parsedAmount) || parsedAmount <= 0) return;
 
     const matchedCard = metrics.bankInvoices.find(
-        (b) => b.bankName.toLowerCase() === selectedBankLabel.toLowerCase()
+        (b) => !b.isQuitacaoCard && b.bankName.toLowerCase() === selectedBankLabel.toLowerCase()
     );
 
     const newTx: Transaction = {
@@ -1130,10 +1132,7 @@ export default function FinagoApp() {
       date: dateInfo.todayISO || getTodayISO(),
       time: getCurrentTimeBR(),
       bankName: selectedBankLabel || undefined,
-      itemId:
-          matchedCard && matchedCard.itemId !== 'unlinked-cards'
-              ? matchedCard.itemId
-              : undefined,
+      itemId: matchedCard ? matchedCard.itemId : undefined,
     };
 
     setTransactions((prev) => [newTx, ...prev]);
@@ -1205,9 +1204,10 @@ export default function FinagoApp() {
         },
         body: JSON.stringify(config),
       });
+      setProfileSection('menu');
       pushToast(
-          'Limite salvo na nuvem',
-          `Teto mensal de ${formatBRL(config.monthlyBudget, false)}`,
+          'Configurações salvas',
+          `${config.userName} · Teto de ${formatBRL(config.monthlyBudget, false)}`,
           'success'
       );
     } finally {
@@ -1240,6 +1240,7 @@ export default function FinagoApp() {
       }
     };
     reader.readAsText(file);
+    e.target.value = '';
   }
 
   const displayedList =
@@ -1256,10 +1257,14 @@ export default function FinagoApp() {
   const selectableBankNames = Array.from(
       new Set(
           metrics.bankInvoices
-              .filter((b) => b.itemId !== 'unlinked-cards')
+              .filter((b) => !b.isQuitacaoCard)
               .map((b) => b.bankName)
       )
   );
+
+  const bankCardsOnly = metrics.bankInvoices.filter((b) => !b.isQuitacaoCard);
+  const barSegments = metrics.bankInvoices.filter((b) => b.invoiceAmount > 0);
+  const barSegmentsTotal = barSegments.reduce((s, b) => s + b.invoiceAmount, 0);
 
   return (
       <div className="mx-auto flex min-h-screen max-w-md flex-col justify-between bg-[#0B0E0C] pb-32 text-[#F5F7F5]">
@@ -1303,46 +1308,51 @@ export default function FinagoApp() {
         </div>
 
         <main className="px-5 pt-7">
-          {/* CABEÇALHO GLOBAL */}
-          <header className="mb-6 flex items-center justify-between">
-            <div>
-              <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-md border border-[#22C55E]/25 bg-[#22C55E]/10 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-widest text-[#22C55E]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
-                FINAGO
-              </span>
-                <p className="text-xs font-medium text-[#9CA8A0]">{dateInfo.formattedHeaderDate}</p>
-              </div>
-              <h1 className="mt-1 text-[22px] font-bold tracking-tight text-[#F5F7F5]">
-                {dateInfo.greeting}, {config.userName}
-              </h1>
-            </div>
+          {/* CABEÇALHO GLOBAL (oculto na aba Perfil para exibir o cabeçalho com ondas curvas) */}
+          {activeTab !== 'perfil' && (
+              <header className="mb-6 flex items-center justify-between">
+                <div>
+                  <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-md border border-[#22C55E]/25 bg-[#22C55E]/10 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-widest text-[#22C55E]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
+                  FINAGO
+                </span>
+                    <p className="text-xs font-medium text-[#9CA8A0]">{dateInfo.formattedHeaderDate}</p>
+                  </div>
+                  <h1 className="mt-1 text-[22px] font-bold tracking-tight text-[#F5F7F5]">
+                    {dateInfo.greeting}, {config.userName}
+                  </h1>
+                </div>
 
-            <div className="flex items-center gap-2.5">
-              <motion.button
-                  whileTap={{ scale: 0.92 }}
-                  transition={SPRING_SNAPPY}
-                  onClick={syncFromCloud}
-                  className="flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.08] bg-[#131815] text-[#9CA8A0] shadow-sm transition-colors hover:border-white/15 hover:text-[#F5F7F5]"
-                  aria-label="Atualizar dados"
-              >
-                <RefreshCw
-                    className={`h-4 w-4 ${syncing ? 'animate-spin text-[#22C55E]' : ''}`}
-                    strokeWidth={1.75}
-                />
-              </motion.button>
+                <div className="flex items-center gap-2.5">
+                  <motion.button
+                      whileTap={{ scale: 0.92 }}
+                      transition={SPRING_SNAPPY}
+                      onClick={syncFromCloud}
+                      className="flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.08] bg-[#131815] text-[#9CA8A0] shadow-sm transition-colors hover:border-white/15 hover:text-[#F5F7F5]"
+                      aria-label="Atualizar dados"
+                  >
+                    <RefreshCw
+                        className={`h-4 w-4 ${syncing ? 'animate-spin text-[#22C55E]' : ''}`}
+                        strokeWidth={1.75}
+                    />
+                  </motion.button>
 
-              <motion.button
-                  whileTap={{ scale: 0.92 }}
-                  transition={SPRING_SNAPPY}
-                  onClick={() => setActiveTab('perfil')}
-                  className="flex h-10 w-10 items-center justify-center rounded-full border border-[#22C55E]/30 bg-gradient-to-b from-[#1F2A23] to-[#131815] text-sm font-bold text-[#F5F7F5] shadow-inner"
-                  aria-label="Perfil"
-              >
-                {config.userName.charAt(0).toUpperCase()}
-              </motion.button>
-            </div>
-          </header>
+                  <motion.button
+                      whileTap={{ scale: 0.92 }}
+                      transition={SPRING_SNAPPY}
+                      onClick={() => {
+                        setProfileSection('menu');
+                        setActiveTab('perfil');
+                      }}
+                      className="flex h-10 w-10 items-center justify-center rounded-full border border-[#22C55E]/30 bg-gradient-to-b from-[#1F2A23] to-[#131815] text-sm font-bold text-[#F5F7F5] shadow-inner"
+                      aria-label="Perfil"
+                  >
+                    {config.userName.charAt(0).toUpperCase()}
+                  </motion.button>
+                </div>
+              </header>
+          )}
 
           <AnimatePresence mode="wait">
             {/* ====================================================================
@@ -1454,7 +1464,10 @@ export default function FinagoApp() {
                       </strong>
                     </span>
                         <button
-                            onClick={() => setActiveTab('perfil')}
+                            onClick={() => {
+                              setProfileSection('limits');
+                              setActiveTab('perfil');
+                            }}
                             className="inline-flex items-center gap-1 text-[#9CA8A0] transition-colors hover:text-[#22C55E]"
                         >
                           Teto:{' '}
@@ -1511,9 +1524,9 @@ export default function FinagoApp() {
 
                       <div className="mt-2.5 flex items-center justify-between">
                     <span className="text-[11px] font-medium text-[#009EE3]">
-                      {metrics.bankInvoices.length > 0
-                          ? `Ver ${metrics.bankInvoices.length} ${
-                              metrics.bankInvoices.length === 1 ? 'fatura' : 'faturas'
+                      {bankCardsOnly.length > 0
+                          ? `Ver ${bankCardsOnly.length} ${
+                              bankCardsOnly.length === 1 ? 'fatura' : 'faturas'
                           }`
                           : `Vence ${config.invoiceDueDate}`}
                     </span>
@@ -1564,7 +1577,7 @@ export default function FinagoApp() {
                                       : 'Nenhum lançamento encontrado neste mês.'}
                             </p>
                             <p className="mt-1 text-xs text-[#6E7771]">
-                              Toque no botão + para anotar ou conecte seu banco.
+                              Toque no botão + para anotar ou conecte seu banco no Perfil.
                             </p>
                           </div>
                       ) : (
@@ -1753,7 +1766,7 @@ export default function FinagoApp() {
             )}
 
             {/* ====================================================================
-              ABA 3: BANCOS & FATURAS DO MÊS (NUBANK, MERCADO PAGO, NEON)
+              ABA 3: BANCOS & FATURAS DO MÊS (NUBANK, MERCADO PAGO E QUITAÇÃO)
               ==================================================================== */}
             {activeTab === 'cartoes' && (
                 <motion.div
@@ -1777,44 +1790,42 @@ export default function FinagoApp() {
                         </p>
                       </div>
                       <span className="rounded-full border border-[#009EE3]/30 bg-[#009EE3]/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#38BDF8]">
-                    {metrics.bankInvoices.length}{' '}
-                        {metrics.bankInvoices.length === 1 ? 'fatura' : 'faturas'}
+                    {bankCardsOnly.length}{' '}
+                        {bankCardsOnly.length === 1 ? 'fatura' : 'faturas'}
                   </span>
                     </div>
 
                     <div className="finago-surface-2 rounded-2xl p-4">
                       <p className="text-xs font-medium text-[#9CA8A0]">
-                        Total das faturas de {dateInfo.monthLabel}
+                        Total líquido de {dateInfo.monthLabel}
                       </p>
                       <div className="mt-1.5">
                         <SplitCurrencyTicker value={metrics.currentInvoice} size="card" />
                       </div>
 
-                      {metrics.currentInvoice > 0 && metrics.bankInvoices.length > 0 && (
+                      {barSegmentsTotal > 0 && barSegments.length > 0 && (
                           <div className="mt-4">
                             <div className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-white/[0.06]">
-                              {metrics.bankInvoices
-                                  .filter((b) => b.invoiceAmount > 0)
-                                  .map((bank) => {
-                                    const pct = (bank.invoiceAmount / metrics.currentInvoice) * 100;
-                                    return (
-                                        <motion.div
-                                            key={bank.cardKey}
-                                            initial={{ width: 0 }}
-                                            animate={{ width: `${pct}%` }}
-                                            transition={{ duration: 0.7, ease: 'easeOut' }}
-                                            style={{ backgroundColor: bank.color }}
-                                            className="h-full first:rounded-l-full last:rounded-r-full"
-                                        />
-                                    );
-                                  })}
+                              {barSegments.map((bank) => {
+                                const pct = (bank.invoiceAmount / barSegmentsTotal) * 100;
+                                return (
+                                    <motion.div
+                                        key={bank.cardKey}
+                                        initial={{ width: 0 }}
+                                        animate={{ width: `${pct}%` }}
+                                        transition={{ duration: 0.7, ease: 'easeOut' }}
+                                        style={{ backgroundColor: bank.color }}
+                                        className="h-full first:rounded-l-full last:rounded-r-full"
+                                    />
+                                );
+                              })}
                             </div>
 
                             <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1">
                               {metrics.bankInvoices.map((bank) => {
                                 const pct =
-                                    metrics.currentInvoice > 0
-                                        ? Math.round((bank.invoiceAmount / metrics.currentInvoice) * 100)
+                                    barSegmentsTotal > 0
+                                        ? Math.round((bank.invoiceAmount / barSegmentsTotal) * 100)
                                         : 0;
                                 return (
                                     <div
@@ -1840,9 +1851,7 @@ export default function FinagoApp() {
                         transition={SPRING_SNAPPY}
                         onClick={() => {
                           const firstBankWithBalance =
-                              metrics.bankInvoices.find(
-                                  (b) => b.invoiceAmount > 0 && b.itemId !== 'unlinked-cards'
-                              ) || metrics.bankInvoices[0];
+                              bankCardsOnly.find((b) => b.invoiceAmount > 0) || bankCardsOnly[0];
 
                           setKind('invoice_payment');
                           setTitle(
@@ -1850,11 +1859,7 @@ export default function FinagoApp() {
                                   ? `Pagamento fatura ${firstBankWithBalance.bankName}`
                                   : 'Pagamento de fatura'
                           );
-                          setSelectedBankLabel(
-                              firstBankWithBalance && firstBankWithBalance.itemId !== 'unlinked-cards'
-                                  ? firstBankWithBalance.bankName
-                                  : ''
-                          );
+                          setSelectedBankLabel(firstBankWithBalance ? firstBankWithBalance.bankName : '');
                           setAmountInput(
                               String(
                                   (
@@ -1871,19 +1876,33 @@ export default function FinagoApp() {
                     </motion.button>
                   </section>
 
-                  {/* CARD 2: FATURA DO MÊS POR BANCO */}
+                  {/* CARD 2: FATURA POR BANCO & QUITAÇÃO */}
                   <section className="finago-surface-1 space-y-3 rounded-[24px] p-5">
-                    <div>
-                      <h3 className="text-base font-bold text-[#F5F7F5]">Fatura por Banco</h3>
-                      <p className="text-xs text-[#9CA8A0]">
-                        Exibindo apenas o crédito utilizado neste mês. Toque para ver as compras.
-                      </p>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="text-base font-bold text-[#F5F7F5]">Fatura por Banco</h3>
+                        <p className="text-xs text-[#9CA8A0]">
+                          Toque em um card para expandir as compras ou quitações.
+                        </p>
+                      </div>
+
+                      <motion.button
+                          whileTap={{ scale: 0.93 }}
+                          onClick={() => handleSyncAllBanks()}
+                          disabled={syncingBanks}
+                          className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] font-semibold text-[#9CA8A0] transition-colors hover:border-[#22C55E]/40 hover:text-[#22C55E] disabled:opacity-50"
+                      >
+                        <RefreshCw
+                            className={`h-3 w-3 ${syncingBanks ? 'animate-spin text-[#22C55E]' : ''}`}
+                        />
+                        Sincronizar
+                      </motion.button>
                     </div>
 
                     {metrics.bankInvoices.length === 0 ? (
                         <div className="rounded-2xl border border-white/[0.06] bg-[#1A211D]/60 p-4 text-center">
                           <p className="text-xs text-[#9CA8A0]">
-                            Nenhuma fatura encontrada ainda. Clique em Atualizar todos abaixo.
+                            Nenhuma fatura encontrada ainda. Gerencie seus bancos no Perfil.
                           </p>
                         </div>
                     ) : (
@@ -1891,12 +1910,13 @@ export default function FinagoApp() {
                           {metrics.bankInvoices.map((bank, idx) => {
                             const isExpanded = expandedCardKey === bank.cardKey;
                             const monthPercentOfLimit =
-                                bank.creditLimit && bank.creditLimit > 0
+                                !bank.isQuitacaoCard && bank.creditLimit && bank.creditLimit > 0
                                     ? Math.min(100, (bank.invoiceAmount / bank.creditLimit) * 100)
                                     : null;
 
                             const isNubank = bank.bankName.toLowerCase() === 'nubank';
                             const isMercadoPago = bank.bankName.toLowerCase() === 'mercado pago';
+                            const isQuitacao = Boolean(bank.isQuitacaoCard);
 
                             return (
                                 <motion.div
@@ -1909,7 +1929,9 @@ export default function FinagoApp() {
                                             ? 'border-[#820AD1]/45'
                                             : isMercadoPago
                                                 ? 'border-[#009EE3]/45'
-                                                : 'border-white/[0.08]'
+                                                : isQuitacao
+                                                    ? 'border-[#22C55E]/35'
+                                                    : 'border-white/[0.08]'
                                     }`}
                                 >
                                   <button
@@ -1932,10 +1954,23 @@ export default function FinagoApp() {
                                       {bank.viaAggregator}
                                     </span>
                                           )}
+                                          {isQuitacao && (
+                                              <span className="rounded border border-[#22C55E]/30 bg-[#22C55E]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#22C55E]">
+                                      Abate faturas
+                                    </span>
+                                          )}
                                         </div>
 
                                         <p className="mt-0.5 font-mono text-[11px] text-[#9CA8A0]">
-                                          Fatura do mês · Vence {bank.dueDate}
+                                          {isQuitacao
+                                              ? `${bank.cardTransactions.length} ${
+                                                  bank.cardTransactions.length === 1
+                                                      ? 'pagamento registrado'
+                                                      : 'pagamentos registrados'
+                                              }`
+                                              : bank.dueDate === 'Em aberto'
+                                                  ? 'Fatura do mês · Em aberto'
+                                                  : `Fatura do mês · Vence ${bank.dueDate}`}
                                         </p>
                                       </div>
                                     </div>
@@ -1992,9 +2027,11 @@ export default function FinagoApp() {
                                         >
                                           <div className="mb-2 flex items-center justify-between">
                                   <span className="text-[11px] font-semibold text-[#9CA8A0]">
-                                    Compras no mês ({bank.cardTransactions.length})
+                                    {isQuitacao
+                                        ? `Pagamentos de fatura (${bank.cardTransactions.length})`
+                                        : `Compras no mês (${bank.cardTransactions.length})`}
                                   </span>
-                                            {bank.itemId !== 'unlinked-cards' && (
+                                            {!isQuitacao && (
                                                 <button
                                                     type="button"
                                                     onClick={() => {
@@ -2029,7 +2066,9 @@ export default function FinagoApp() {
                                                         <p className="font-mono text-[10px] text-[#6E7771]">
                                                           {tx.date.split('-').slice(1).reverse().join('/')} ·{' '}
                                                           {tx.kind === 'invoice_payment'
-                                                              ? 'Quitação'
+                                                              ? tx.bankName
+                                                                  ? `Quitação (${normalizeBankDisplayName(tx.bankName)})`
+                                                                  : 'Quitação'
                                                               : CATEGORY_META[tx.category]?.shortLabel || 'Outros'}
                                                         </p>
                                                       </div>
@@ -2057,201 +2096,476 @@ export default function FinagoApp() {
                         </div>
                     )}
                   </section>
-
-                  {/* CARD 3: MEUS BANCOS CONECTADOS (OPEN FINANCE) */}
-                  <section className="finago-surface-1 space-y-3.5 rounded-[24px] p-5">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-[#22C55E]/25 bg-[#22C55E]/10 text-[#22C55E]">
-                          <Landmark className="h-4 w-4" strokeWidth={1.75} />
-                        </div>
-                        <h3 className="text-base font-bold text-[#F5F7F5]">Meus Bancos Conectados</h3>
-                      </div>
-
-                      {connections.length > 0 && (
-                          <motion.button
-                              whileTap={{ scale: 0.94 }}
-                              onClick={() => handleSyncAllBanks()}
-                              disabled={syncingBanks}
-                              className="inline-flex items-center gap-1.5 rounded-full border border-[#22C55E]/30 bg-[#22C55E]/10 px-3 py-1 text-xs font-semibold text-[#22C55E] disabled:opacity-60"
-                          >
-                            <RefreshCw
-                                className={`h-3.5 w-3.5 ${syncingBanks ? 'animate-spin' : ''}`}
-                                strokeWidth={2}
-                            />
-                            {syncingBanks ? 'Sincronizando...' : 'Atualizar todos'}
-                          </motion.button>
-                      )}
-                    </div>
-
-                    <p className="text-xs leading-relaxed text-[#9CA8A0]">
-                      Clique em <strong className="text-[#22C55E]">Gerenciar</strong> ao lado do{' '}
-                      <strong className="text-[#F5F7F5]">MeuPluggy</strong> para marcar o Neon ou
-                      atualizar consentimentos.
-                    </p>
-
-                    {connections.length > 0 && (
-                        <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl border border-white/[0.07] bg-[#1A211D]">
-                          {connections.map((conn, idx) => (
-                              <div
-                                  key={conn.item_id}
-                                  className="flex items-center justify-between px-4 py-3"
-                              >
-                                <div className="flex min-w-0 items-center gap-3 pr-2">
-                          <span
-                              className="h-2.5 w-2.5 shrink-0 rounded-full"
-                              style={{
-                                backgroundColor: getBankAccentColor(conn.connector_name, idx),
-                              }}
-                          />
-                                  <div className="min-w-0">
-                                    <p className="truncate text-xs font-bold text-[#F5F7F5]">
-                                      {conn.connector_name}
-                                    </p>
-                                    <p className="truncate text-[11px] text-[#9CA8A0]">
-                                      {Array.isArray(conn.credit_cards) && conn.credit_cards.length > 0
-                                          ? conn.credit_cards
-                                              .map((c) => normalizeBankDisplayName(c.name))
-                                              .join(', ')
-                                          : conn.status === 'UPDATED'
-                                              ? 'Conectado'
-                                              : conn.status}
-                                    </p>
-                                  </div>
-                                </div>
-
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  <motion.button
-                                      whileTap={{ scale: 0.92 }}
-                                      onClick={() => handleOpenPluggyConnect(conn.item_id)}
-                                      disabled={syncingBanks}
-                                      className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[11px] font-semibold text-[#9CA8A0] transition-colors hover:border-[#22C55E]/40 hover:text-[#22C55E]"
-                                  >
-                                    <Settings2 className="h-3 w-3" />
-                                    Gerenciar
-                                  </motion.button>
-
-                                  <motion.button
-                                      whileTap={{ scale: 0.9 }}
-                                      onClick={() =>
-                                          handleSyncAllBanks({
-                                            itemId: conn.item_id,
-                                            connectorName: conn.connector_name,
-                                          })
-                                      }
-                                      disabled={syncingBanks}
-                                      className="rounded-lg p-1.5 text-[#9CA8A0] transition-colors hover:bg-white/[0.06] hover:text-[#22C55E]"
-                                      aria-label={`Sincronizar ${conn.connector_name}`}
-                                  >
-                                    <RefreshCw
-                                        className={`h-3.5 w-3.5 ${syncingBanks ? 'animate-spin' : ''}`}
-                                    />
-                                  </motion.button>
-
-                                  <motion.button
-                                      whileTap={{ scale: 0.9 }}
-                                      onClick={() =>
-                                          handleRemoveConnection(conn.item_id, conn.connector_name)
-                                      }
-                                      className="rounded-lg p-1.5 text-[#6E7771] transition-colors hover:bg-rose-500/10 hover:text-rose-400"
-                                      aria-label="Remover conexão"
-                                  >
-                                    <Trash2 className="h-4 w-4" strokeWidth={1.6} />
-                                  </motion.button>
-                                </div>
-                              </div>
-                          ))}
-                        </div>
-                    )}
-
-                    <motion.button
-                        whileTap={{ scale: 0.97 }}
-                        transition={SPRING_SNAPPY}
-                        onClick={() => handleOpenPluggyConnect()}
-                        disabled={syncingBanks}
-                        className="flex w-full items-center justify-center gap-2 rounded-2xl border border-[#22C55E]/40 bg-[#22C55E]/10 py-3 text-sm font-semibold text-[#22C55E] transition hover:bg-[#22C55E]/15 disabled:opacity-60"
-                    >
-                      <Landmark className="h-4 w-4" strokeWidth={1.75} />
-                      {syncingBanks ? 'Preparando conexão...' : '+ Conectar banco via Open Finance'}
-                    </motion.button>
-                  </section>
                 </motion.div>
             )}
 
             {/* ====================================================================
-              ABA 4: PERFIL & LIMITE MENSAL
+              ABA 4: PERFIL (DESIGN CURVED-WAVE + ATALHO BANCOS CONECTADOS)
               ==================================================================== */}
             {activeTab === 'perfil' && (
-                <motion.form
+                <motion.div
                     key="tab-perfil"
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -8 }}
                     transition={SPRING_GENTLE}
-                    onSubmit={handleSaveConfig}
-                    className="finago-surface-1 space-y-4 rounded-[24px] p-5"
+                    className="space-y-4"
                 >
-                  <div>
-                    <h2 className="text-base font-bold text-[#F5F7F5]">
-                      Meu Limite e Configurações
-                    </h2>
-                    <p className="mt-0.5 text-xs text-[#9CA8A0]">
-                      Defina o teto consolidado para todos os seus bancos conectados.
-                    </p>
-                  </div>
+                  <div className="overflow-hidden rounded-[30px] border border-white/[0.08] bg-[#131815] shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
+                    {/* CABEÇALHO DO PERFIL COM AVATAR CENTRALIZADO E ONDAS EM CAMADAS */}
+                    <div className="relative bg-gradient-to-b from-[#19221C] to-[#131815] pt-5">
+                      {/* Barra superior limpa */}
+                      <div className="flex items-center justify-between px-5">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#22C55E]/25 bg-[#22C55E]/10 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-widest text-[#22C55E]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
+                      FINAGO
+                    </span>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-[#9CA8A0]">Seu nome</label>
-                    <input
-                        type="text"
-                        value={config.userName}
-                        onChange={(e) => setConfig({ ...config, userName: e.target.value })}
-                        placeholder="Como você quer ser chamado"
-                        className="mt-1.5 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-3 text-sm font-medium text-[#F4F6F4] placeholder-[#6E7771] outline-none transition focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20"
-                    />
-                  </div>
+                        <motion.button
+                            whileTap={{ scale: 0.92 }}
+                            onClick={() => handleSyncAllBanks()}
+                            disabled={syncingBanks}
+                            className="flex h-9 w-9 items-center justify-center rounded-full border border-white/[0.08] bg-[#131815]/90 text-[#9CA8A0] transition hover:border-[#22C55E]/40 hover:text-[#22C55E]"
+                            aria-label="Sincronizar bancos"
+                        >
+                          <RefreshCw
+                              className={`h-4 w-4 ${syncingBanks ? 'animate-spin text-[#22C55E]' : ''}`}
+                          />
+                        </motion.button>
+                      </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-[#9CA8A0]">
-                      Limite máximo de gastos no mês (R$)
-                    </label>
-                    <input
-                        type="number"
-                        value={config.monthlyBudget}
-                        onChange={(e) =>
-                            setConfig({ ...config, monthlyBudget: Number(e.target.value) || 0 })
-                        }
-                        placeholder="Ex: 3250"
-                        className="mt-1.5 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-3 font-mono text-sm font-semibold tabular-nums text-[#F4F6F4] placeholder-[#6E7771] outline-none transition focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20"
-                    />
-                    <p className="mt-1.5 text-[11px] text-[#6E7771]">
-                      Esse é o teto geral somando todos os seus bancos conectados.
-                    </p>
-                  </div>
+                      {/* Avatar Circular + Botão Lápis */}
+                      <div className="mt-4 flex flex-col items-center px-5 text-center">
+                        <div className="relative">
+                          <div className="flex h-24 w-24 items-center justify-center rounded-full border-2 border-[#22C55E]/40 bg-gradient-to-br from-[#233328] via-[#17211B] to-[#0E1310] text-3xl font-bold text-[#F5F7F5] shadow-[0_12px_32px_rgba(34,197,94,0.2)]">
+                            {config.userName.charAt(0).toUpperCase()}
+                          </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-[#9CA8A0]">
-                      Dia de vencimento padrão da fatura
-                    </label>
-                    <input
-                        type="text"
-                        value={config.invoiceDueDate}
-                        onChange={(e) => setConfig({ ...config, invoiceDueDate: e.target.value })}
-                        placeholder="Ex: 5/12"
-                        className="mt-1.5 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-3 font-mono text-sm font-medium text-[#F4F6F4] placeholder-[#6E7771] outline-none transition focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20"
-                    />
-                  </div>
+                          <motion.button
+                              whileTap={{ scale: 0.9 }}
+                              type="button"
+                              onClick={() =>
+                                  setProfileSection(profileSection === 'account' ? 'menu' : 'account')
+                              }
+                              className="absolute bottom-0 right-0 flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-[#1E2621] text-[#F5F7F5] shadow-lg transition hover:border-[#22C55E] hover:text-[#22C55E]"
+                              aria-label="Editar nome do perfil"
+                          >
+                            <Pencil className="h-3.5 w-3.5" strokeWidth={2} />
+                          </motion.button>
+                        </div>
 
-                  <motion.button
-                      whileTap={{ scale: 0.97 }}
-                      transition={SPRING_SNAPPY}
-                      type="submit"
-                      disabled={savingConfig}
-                      className="w-full rounded-2xl bg-[#22C55E] py-3.5 text-sm font-bold text-[#0B0E0C] shadow-[0_8px_24px_-6px_rgba(34,197,94,0.45)] transition hover:bg-[#16A34A] disabled:opacity-60"
-                  >
-                    {savingConfig ? 'Salvando...' : 'Salvar limite na nuvem'}
-                  </motion.button>
-                </motion.form>
+                        <h2 className="mt-3.5 text-xl font-bold tracking-tight text-[#F5F7F5]">
+                          {config.userName}
+                        </h2>
+                        <p className="mt-0.5 font-mono text-xs text-[#9CA8A0]">
+                          Teto {formatBRL(config.monthlyBudget, false)} · {metrics.activeBanksCount}{' '}
+                          {metrics.activeBanksCount === 1 ? 'banco ativo' : 'bancos ativos'}
+                        </p>
+                      </div>
+
+                      {/* Ondas Curvas Duplas (assinatura visual do 4º print adaptada ao Finago) */}
+                      <div className="relative mt-4 h-16 w-full overflow-hidden">
+                        <svg
+                            viewBox="0 0 400 72"
+                            preserveAspectRatio="none"
+                            className="h-full w-full"
+                        >
+                          <defs>
+                            <linearGradient id="finagoWave1" x1="0" y1="0" x2="1" y2="0">
+                              <stop offset="0%" stopColor="#16A34A" stopOpacity="0.85" />
+                              <stop offset="50%" stopColor="#22C55E" stopOpacity="0.95" />
+                              <stop offset="100%" stopColor="#10B981" stopOpacity="0.8" />
+                            </linearGradient>
+                            <linearGradient id="finagoWave2" x1="1" y1="0" x2="0" y2="0">
+                              <stop offset="0%" stopColor="#22C55E" stopOpacity="0.55" />
+                              <stop offset="100%" stopColor="#059669" stopOpacity="0.45" />
+                            </linearGradient>
+                          </defs>
+
+                          {/* Onda secundária cruzada */}
+                          <path
+                              d="M0,12 C125,68 275,58 400,6 L400,72 L0,72 Z"
+                              fill="url(#finagoWave2)"
+                          />
+                          {/* Onda principal */}
+                          <path
+                              d="M0,4 C110,64 290,64 400,14 L400,72 L0,72 Z"
+                              fill="url(#finagoWave1)"
+                          />
+                          {/* Recorte inferior suave que conecta com a lista do menu */}
+                          <path
+                              d="M0,46 C135,66 265,36 400,52 L400,72 L0,72 Z"
+                              fill="#131815"
+                          />
+                        </svg>
+                      </div>
+                    </div>
+
+                    {/* LISTA DE MENU VERTICAL (ESTILO 4º PRINT) */}
+                    <div className="divide-y divide-white/[0.05] px-2 pb-2">
+                      {/* 1. Meu Perfil */}
+                      <div>
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setProfileSection(profileSection === 'account' ? 'menu' : 'account')
+                            }
+                            className={`flex w-full items-center justify-between rounded-2xl px-4 py-3.5 text-left transition-colors ${
+                                profileSection === 'account'
+                                    ? 'bg-[#22C55E]/[0.08] text-[#F5F7F5]'
+                                    : 'text-[#D7DDD9] hover:bg-white/[0.03]'
+                            }`}
+                        >
+                          <div className="flex items-center gap-3.5">
+                            <User className="h-[18px] w-[18px] text-[#9CA8A0]" strokeWidth={1.7} />
+                            <span className="text-sm font-medium">Meu Perfil</span>
+                          </div>
+                          <ChevronRight
+                              className={`h-4 w-4 text-[#6E7771] transition-transform ${
+                                  profileSection === 'account' ? 'rotate-90 text-[#22C55E]' : ''
+                              }`}
+                          />
+                        </button>
+
+                        <AnimatePresence>
+                          {profileSection === 'account' && (
+                              <motion.form
+                                  initial={{ height: 0, opacity: 0 }}
+                                  animate={{ height: 'auto', opacity: 1 }}
+                                  exit={{ height: 0, opacity: 0 }}
+                                  transition={SPRING_SNAPPY}
+                                  onSubmit={handleSaveConfig}
+                                  className="overflow-hidden px-4 pb-4 pt-2"
+                              >
+                                <div className="space-y-3 rounded-2xl border border-white/[0.07] bg-[#1A211D] p-3.5">
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-[#9CA8A0]">
+                                      Seu nome
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={config.userName}
+                                        onChange={(e) =>
+                                            setConfig({ ...config, userName: e.target.value })
+                                        }
+                                        placeholder="Como você quer ser chamado"
+                                        className="mt-1 w-full rounded-xl border border-white/[0.09] bg-[#131815] px-3 py-2.5 text-sm font-medium text-[#F4F6F4] outline-none focus:border-[#22C55E]"
+                                    />
+                                  </div>
+                                  <button
+                                      type="submit"
+                                      disabled={savingConfig}
+                                      className="w-full rounded-xl bg-[#22C55E] py-2.5 text-xs font-bold text-[#0B0E0C] transition hover:bg-[#16A34A] disabled:opacity-60"
+                                  >
+                                    {savingConfig ? 'Salvando...' : 'Salvar nome'}
+                                  </button>
+                                </div>
+                              </motion.form>
+                          )}
+                        </AnimatePresence>
+                      </div>
+
+                      {/* 2. Bancos Conectados (com badge contador igual ao 4º print) */}
+                      <div>
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setProfileSection(profileSection === 'banks' ? 'menu' : 'banks')
+                            }
+                            className={`flex w-full items-center justify-between rounded-2xl px-4 py-3.5 text-left transition-colors ${
+                                profileSection === 'banks'
+                                    ? 'bg-[#22C55E]/[0.08] text-[#F5F7F5]'
+                                    : 'text-[#D7DDD9] hover:bg-white/[0.03]'
+                            }`}
+                        >
+                          <div className="flex items-center gap-3.5">
+                            <Landmark
+                                className="h-[18px] w-[18px] text-[#9CA8A0]"
+                                strokeWidth={1.7}
+                            />
+                            <span className="text-sm font-medium">Bancos Conectados</span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                        <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#22C55E] px-1.5 font-mono text-[11px] font-bold text-[#0B0E0C]">
+                          {connections.length}
+                        </span>
+                            <ChevronRight
+                                className={`h-4 w-4 text-[#6E7771] transition-transform ${
+                                    profileSection === 'banks' ? 'rotate-90 text-[#22C55E]' : ''
+                                }`}
+                            />
+                          </div>
+                        </button>
+
+                        <AnimatePresence>
+                          {profileSection === 'banks' && (
+                              <motion.div
+                                  initial={{ height: 0, opacity: 0 }}
+                                  animate={{ height: 'auto', opacity: 1 }}
+                                  exit={{ height: 0, opacity: 0 }}
+                                  transition={SPRING_SNAPPY}
+                                  className="overflow-hidden px-4 pb-4 pt-2"
+                              >
+                                <div className="space-y-3 rounded-2xl border border-white/[0.07] bg-[#1A211D] p-3.5">
+                                  <div className="flex items-center justify-between">
+                                    <p className="text-[11px] leading-relaxed text-[#9CA8A0]">
+                                      Gerencie <strong className="text-[#F5F7F5]">MeuPluggy</strong> ou
+                                      conecte novos bancos.
+                                    </p>
+
+                                    {connections.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleSyncAllBanks()}
+                                            disabled={syncingBanks}
+                                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#22C55E]/30 bg-[#22C55E]/10 px-2.5 py-1 text-[10.5px] font-semibold text-[#22C55E] disabled:opacity-60"
+                                        >
+                                          <RefreshCw
+                                              className={`h-3 w-3 ${syncingBanks ? 'animate-spin' : ''}`}
+                                          />
+                                          Atualizar
+                                        </button>
+                                    )}
+                                  </div>
+
+                                  {connections.length > 0 && (
+                                      <div className="divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/[0.07] bg-[#131815]">
+                                        {connections.map((conn, idx) => (
+                                            <div
+                                                key={conn.item_id}
+                                                className="flex items-center justify-between px-3 py-2.5"
+                                            >
+                                              <div className="flex min-w-0 items-center gap-2.5 pr-2">
+                                      <span
+                                          className="h-2 w-2 shrink-0 rounded-full"
+                                          style={{
+                                            backgroundColor: getBankAccentColor(
+                                                conn.connector_name,
+                                                idx
+                                            ),
+                                          }}
+                                      />
+                                                <div className="min-w-0">
+                                                  <p className="truncate text-xs font-bold text-[#F5F7F5]">
+                                                    {conn.connector_name}
+                                                  </p>
+                                                  <p className="truncate text-[10.5px] text-[#9CA8A0]">
+                                                    {Array.isArray(conn.credit_cards) &&
+                                                    conn.credit_cards.length > 0
+                                                        ? conn.credit_cards
+                                                            .map((c) => normalizeBankDisplayName(c.name))
+                                                            .join(', ')
+                                                        : conn.status === 'UPDATED'
+                                                            ? 'Conectado'
+                                                            : conn.status}
+                                                  </p>
+                                                </div>
+                                              </div>
+
+                                              <div className="flex shrink-0 items-center gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleOpenPluggyConnect(conn.item_id)}
+                                                    disabled={syncingBanks}
+                                                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] font-semibold text-[#9CA8A0] transition hover:border-[#22C55E]/40 hover:text-[#22C55E]"
+                                                >
+                                                  <Settings2 className="h-3 w-3" />
+                                                  Gerenciar
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        handleSyncAllBanks({
+                                                          itemId: conn.item_id,
+                                                          connectorName: conn.connector_name,
+                                                        })
+                                                    }
+                                                    disabled={syncingBanks}
+                                                    className="rounded-lg p-1.5 text-[#9CA8A0] hover:bg-white/[0.06] hover:text-[#22C55E]"
+                                                    aria-label="Sincronizar banco"
+                                                >
+                                                  <RefreshCw
+                                                      className={`h-3.5 w-3.5 ${
+                                                          syncingBanks ? 'animate-spin' : ''
+                                                      }`}
+                                                  />
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        handleRemoveConnection(conn.item_id, conn.connector_name)
+                                                    }
+                                                    className="rounded-lg p-1.5 text-[#6E7771] hover:bg-rose-500/10 hover:text-rose-400"
+                                                    aria-label="Remover banco"
+                                                >
+                                                  <Trash2 className="h-3.5 w-3.5" />
+                                                </button>
+                                              </div>
+                                            </div>
+                                        ))}
+                                      </div>
+                                  )}
+
+                                  <button
+                                      type="button"
+                                      onClick={() => handleOpenPluggyConnect()}
+                                      disabled={syncingBanks}
+                                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#22C55E]/40 bg-[#22C55E]/10 py-2.5 text-xs font-semibold text-[#22C55E] transition hover:bg-[#22C55E]/15 disabled:opacity-60"
+                                  >
+                                    <Landmark className="h-3.5 w-3.5" />
+                                    {syncingBanks
+                                        ? 'Preparando conexão...'
+                                        : '+ Conectar banco via Open Finance'}
+                                  </button>
+                                </div>
+                              </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+
+                      {/* 3. Limite & Fatura */}
+                      <div>
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setProfileSection(profileSection === 'limits' ? 'menu' : 'limits')
+                            }
+                            className={`flex w-full items-center justify-between rounded-2xl px-4 py-3.5 text-left transition-colors ${
+                                profileSection === 'limits'
+                                    ? 'bg-[#22C55E]/[0.08] text-[#F5F7F5]'
+                                    : 'text-[#D7DDD9] hover:bg-white/[0.03]'
+                            }`}
+                        >
+                          <div className="flex items-center gap-3.5">
+                            <Wallet className="h-[18px] w-[18px] text-[#9CA8A0]" strokeWidth={1.7} />
+                            <span className="text-sm font-medium">Limite & Fatura</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-[#9CA8A0]">
+                          {formatBRL(config.monthlyBudget, false)}
+                        </span>
+                            <ChevronRight
+                                className={`h-4 w-4 text-[#6E7771] transition-transform ${
+                                    profileSection === 'limits' ? 'rotate-90 text-[#22C55E]' : ''
+                                }`}
+                            />
+                          </div>
+                        </button>
+
+                        <AnimatePresence>
+                          {profileSection === 'limits' && (
+                              <motion.form
+                                  initial={{ height: 0, opacity: 0 }}
+                                  animate={{ height: 'auto', opacity: 1 }}
+                                  exit={{ height: 0, opacity: 0 }}
+                                  transition={SPRING_SNAPPY}
+                                  onSubmit={handleSaveConfig}
+                                  className="overflow-hidden px-4 pb-4 pt-2"
+                              >
+                                <div className="space-y-3 rounded-2xl border border-white/[0.07] bg-[#1A211D] p-3.5">
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-[#9CA8A0]">
+                                      Limite máximo de gastos no mês (R$)
+                                    </label>
+                                    <input
+                                        type="number"
+                                        value={config.monthlyBudget}
+                                        onChange={(e) =>
+                                            setConfig({
+                                              ...config,
+                                              monthlyBudget: Number(e.target.value) || 0,
+                                            })
+                                        }
+                                        placeholder="Ex: 1600"
+                                        className="mt-1 w-full rounded-xl border border-white/[0.09] bg-[#131815] px-3 py-2.5 font-mono text-sm font-semibold tabular-nums text-[#F4F6F4] outline-none focus:border-[#22C55E]"
+                                    />
+                                  </div>
+
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-[#9CA8A0]">
+                                      Dia de vencimento padrão da fatura
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={config.invoiceDueDate}
+                                        onChange={(e) =>
+                                            setConfig({ ...config, invoiceDueDate: e.target.value })
+                                        }
+                                        placeholder="Ex: 5/12"
+                                        className="mt-1 w-full rounded-xl border border-white/[0.09] bg-[#131815] px-3 py-2.5 font-mono text-sm font-medium text-[#F4F6F4] outline-none focus:border-[#22C55E]"
+                                    />
+                                  </div>
+
+                                  <button
+                                      type="submit"
+                                      disabled={savingConfig}
+                                      className="w-full rounded-xl bg-[#22C55E] py-2.5 text-xs font-bold text-[#0B0E0C] transition hover:bg-[#16A34A] disabled:opacity-60"
+                                  >
+                                    {savingConfig ? 'Salvando...' : 'Salvar limite na nuvem'}
+                                  </button>
+                                </div>
+                              </motion.form>
+                          )}
+                        </AnimatePresence>
+                      </div>
+
+                      {/* 4. Importar Extrato */}
+                      <button
+                          type="button"
+                          onClick={() => profileImportInputRef.current?.click()}
+                          className="flex w-full items-center justify-between rounded-2xl px-4 py-3.5 text-left text-[#D7DDD9] transition-colors hover:bg-white/[0.03]"
+                      >
+                        <div className="flex items-center gap-3.5">
+                          <Upload className="h-[18px] w-[18px] text-[#9CA8A0]" strokeWidth={1.7} />
+                          <span className="text-sm font-medium">Importar Extrato (CSV / OFX)</span>
+                        </div>
+                        <ChevronRight className="h-4 w-4 text-[#6E7771]" />
+                      </button>
+
+                      <input
+                          ref={profileImportInputRef}
+                          type="file"
+                          accept=".csv,.ofx"
+                          onChange={handleFileImport}
+                          className="hidden"
+                      />
+
+                      {/* 5. Configurações / Sincronizar Nuvem */}
+                      <button
+                          type="button"
+                          onClick={() => syncFromCloud()}
+                          className="flex w-full items-center justify-between rounded-2xl px-4 py-3.5 text-left text-[#D7DDD9] transition-colors hover:bg-white/[0.03]"
+                      >
+                        <div className="flex items-center gap-3.5">
+                          <SlidersHorizontal
+                              className="h-[18px] w-[18px] text-[#9CA8A0]"
+                              strokeWidth={1.7}
+                          />
+                          <span className="text-sm font-medium">Sincronizar Dados na Nuvem</span>
+                        </div>
+                        <ChevronRight className="h-4 w-4 text-[#6E7771]" />
+                      </button>
+                    </div>
+
+                    {/* RODAPÉ SEPARADO (ESTILO LOGOUT DO 4º PRINT) */}
+                    <div className="border-t border-white/[0.07] px-4 py-3.5">
+                      <button
+                          type="button"
+                          onClick={() => handleSyncAllBanks()}
+                          disabled={syncingBanks}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl py-1.5 text-xs font-semibold text-[#9CA8A0] transition hover:text-[#22C55E] disabled:opacity-50"
+                      >
+                        <RefreshCw
+                            className={`h-3.5 w-3.5 ${syncingBanks ? 'animate-spin text-[#22C55E]' : ''}`}
+                        />
+                        {syncingBanks ? 'Atualizando Open Finance...' : 'Atualizar Open Finance'}
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
             )}
           </AnimatePresence>
         </main>
@@ -2342,7 +2656,10 @@ export default function FinagoApp() {
               return (
                   <button
                       key={tab.id}
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() => {
+                        if (tab.id === 'perfil') setProfileSection('menu');
+                        setActiveTab(tab.id);
+                      }}
                       className={`relative flex flex-1 flex-col items-center gap-0.5 py-1.5 text-[10.5px] font-semibold transition-colors ${
                           active ? 'text-[#F5F7F5]' : 'text-[#6E7771] hover:text-[#9CA8A0]'
                       }`}

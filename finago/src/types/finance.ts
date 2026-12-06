@@ -33,6 +33,7 @@ export interface BankCreditCard {
     balance: number;
     openBillAmount?: number | null;
     openBillId?: string | null;
+    openCycleAmount?: number | null;
     creditLimit: number | null;
     availableCreditLimit: number | null;
     dueDate: string | null;

@@ -241,35 +241,75 @@ async function fetchCurrentMonthBill(
     accountId: string,
     balanceDueDate: string | null | undefined,
     headers: Record<string, string>
-): Promise<{ openBillAmount: number | null; openBillId: string | null }> {
+): Promise<{
+  openBillAmount: number | null;
+  openBillId: string | null;
+  openBillDueDate: string | null;
+  pastBillIds: string[];
+}> {
   try {
     const billsRes = await fetch(`${PLUGGY_BASE_URL}/bills?accountId=${accountId}`, {
       headers,
     });
     if (!billsRes.ok) {
-      return { openBillAmount: null, openBillId: null };
+      return {
+        openBillAmount: null,
+        openBillId: null,
+        openBillDueDate: null,
+        pastBillIds: [],
+      };
     }
 
     const billsJson: { results?: PluggyRawBill[] } = await billsRes.json();
     const bills = billsJson.results || [];
     if (bills.length === 0) {
-      return { openBillAmount: null, openBillId: null };
+      return {
+        openBillAmount: null,
+        openBillId: null,
+        openBillDueDate: null,
+        pastBillIds: [],
+      };
     }
 
     const todayISO = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'America/Sao_Paulo',
     }).format(new Date());
     const currentMonthPrefix = todayISO.slice(0, 7);
+
+    // Guarda IDs de faturas de meses anteriores (ex: fatura de novembro 13/11 que ainda não fechou)
+    const pastBillIds = bills
+        .filter((b) => {
+          const dueMonth = String(b.dueDate || '').slice(0, 7);
+          return dueMonth && dueMonth < currentMonthPrefix;
+        })
+        .map((b) => b.id)
+        .filter(Boolean);
+
+    // Considera apenas faturas cujo vencimento seja do mês atual em diante (>= currentMonthPrefix)
+    const currentOrUpcomingBills = bills.filter((b) => {
+      const dueMonth = String(b.dueDate || '').slice(0, 7);
+      return dueMonth && dueMonth >= currentMonthPrefix;
+    });
+
+    if (currentOrUpcomingBills.length === 0) {
+      return {
+        openBillAmount: null,
+        openBillId: null,
+        openBillDueDate: null,
+        pastBillIds,
+      };
+    }
+
     const targetDueISO = balanceDueDate ? String(balanceDueDate).slice(0, 10) : null;
 
-    // 1. Prioriza a fatura explicitamente marcada como OPEN (ciclo atual)
-    let currentBill = bills.find(
+    // 1. Prioriza a fatura aberta do ciclo atual/futuro
+    let currentBill = currentOrUpcomingBills.find(
         (b) => String(b.state || '').toUpperCase() === 'OPEN'
     );
 
-    // 2. Se não vier state OPEN, busca pela data de vencimento atual ou do mês corrente
-    if (!currentBill && targetDueISO) {
-      currentBill = bills.find(
+    // 2. Busca pela data de vencimento do mês corrente
+    if (!currentBill && targetDueISO && targetDueISO.slice(0, 7) >= currentMonthPrefix) {
+      currentBill = currentOrUpcomingBills.find(
           (b) =>
               String(b.dueDate || '').slice(0, 10) === targetDueISO &&
               String(b.state || '').toUpperCase() !== 'PAID'
@@ -277,7 +317,7 @@ async function fetchCurrentMonthBill(
     }
 
     if (!currentBill) {
-      currentBill = bills.find(
+      currentBill = currentOrUpcomingBills.find(
           (b) =>
               String(b.dueDate || '').startsWith(currentMonthPrefix) &&
               String(b.state || '').toUpperCase() !== 'PAID'
@@ -285,15 +325,28 @@ async function fetchCurrentMonthBill(
     }
 
     if (!currentBill) {
-      return { openBillAmount: null, openBillId: null };
+      return {
+        openBillAmount: null,
+        openBillId: null,
+        openBillDueDate: null,
+        pastBillIds,
+      };
     }
 
+    const rawTotal = Math.abs(Number(currentBill.totalAmount || 0));
     return {
-      openBillAmount: Math.abs(Number(currentBill.totalAmount || 0)),
+      openBillAmount: rawTotal > 0 ? rawTotal : null,
       openBillId: currentBill.id || null,
+      openBillDueDate: formatPluggyShortDate(currentBill.dueDate),
+      pastBillIds,
     };
   } catch {
-    return { openBillAmount: null, openBillId: null };
+    return {
+      openBillAmount: null,
+      openBillId: null,
+      openBillDueDate: null,
+      pastBillIds: [],
+    };
   }
 }
 
@@ -323,10 +376,31 @@ export async function syncPluggyItem(
   const accJson = await accRes.json();
   const accounts: PluggyRawAccount[] = accJson.results || [];
 
-  // Mapear cada cartão de crédito buscando a fatura do mês atual (sem parcelas futuras)
+  const todayISO = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+  }).format(new Date());
+  const currentMonthPrefix = todayISO.slice(0, 7);
+  const [curYearStr, curMonthStr] = todayISO.split('-');
+  const lastDayOfCurMonth = new Date(Number(curYearStr), Number(curMonthStr), 0).getDate();
+  const endOfCurrentMonthISO = `${curYearStr}-${curMonthStr}-${String(lastDayOfCurMonth).padStart(
+      2,
+      '0'
+  )}`;
+
+  // 3. Buscar faturas do ciclo atual de cada cartão de crédito
   const creditAccounts = accounts.filter((acc) => acc.type === 'CREDIT');
-  const openBillByAccountId = new Map<string, string | null>();
-  const creditCards: BankCreditCard[] = [];
+  const billMetaByAccountId = new Map<
+      string,
+      { openBillId: string | null; pastBillIds: Set<string> }
+  >();
+  const creditCardsDraft: Array<{
+    acc: PluggyRawAccount;
+    bankLabel: string;
+    openBillAmount: number | null;
+    openBillId: string | null;
+    openBillDueDate: string | null;
+    pastBillIds: Set<string>;
+  }> = [];
 
   for (const acc of creditAccounts) {
     const bankLabel = resolveInstitutionName(
@@ -334,50 +408,22 @@ export async function syncPluggyItem(
         acc.name,
         acc.marketingName
     );
-    const { openBillAmount, openBillId } = await fetchCurrentMonthBill(
-        acc.id,
-        acc.creditData?.balanceDueDate,
-        headers
-    );
-    openBillByAccountId.set(acc.id, openBillId);
+    const { openBillAmount, openBillId, openBillDueDate, pastBillIds } =
+        await fetchCurrentMonthBill(acc.id, acc.creditData?.balanceDueDate, headers);
+    const pastSet = new Set(pastBillIds);
 
-    creditCards.push({
-      accountId: acc.id,
-      name: bankLabel,
-      balance: Math.abs(Number(acc.balance || 0)),
+    billMetaByAccountId.set(acc.id, { openBillId, pastBillIds: pastSet });
+    creditCardsDraft.push({
+      acc,
+      bankLabel,
       openBillAmount,
       openBillId,
-      creditLimit:
-          acc.creditData?.creditLimit != null ? Number(acc.creditData.creditLimit) : null,
-      availableCreditLimit:
-          acc.creditData?.availableCreditLimit != null
-              ? Number(acc.creditData.availableCreditLimit)
-              : null,
-      dueDate: formatPluggyShortDate(acc.creditData?.balanceDueDate),
-      closeDate: formatPluggyShortDate(acc.creditData?.balanceCloseDate),
-      brand: acc.creditData?.brand || null,
-      level: acc.creditData?.level || null,
+      openBillDueDate,
+      pastBillIds: pastSet,
     });
   }
 
-  const { error: connErr } = await supabaseAdmin.from('finago_bank_connections').upsert({
-    item_id: itemId,
-    connector_name: connectorName,
-    status,
-    last_sync_at: new Date().toISOString(),
-    credit_cards: creditCards,
-  });
-
-  if (connErr) {
-    await supabaseAdmin.from('finago_bank_connections').upsert({
-      item_id: itemId,
-      connector_name: connectorName,
-      status,
-      last_sync_at: new Date().toISOString(),
-    });
-  }
-
-  // 3. Buscar nome do usuário para detectar transferências próprias
+  // 4. Buscar nome do usuário para detectar transferências próprias
   const { data: cfgData } = await supabaseAdmin
       .from('finago_config')
       .select('user_name')
@@ -385,7 +431,7 @@ export async function syncPluggyItem(
       .single();
   const firstName = normalizeText(cfgData?.user_name || '').split(' ')[0];
 
-  // 4. Buscar lançamentos já salvos no Finago
+  // 5. Buscar lançamentos já salvos no Finago
   const { data: existingRows } = await supabaseAdmin
       .from('finago_transactions')
       .select('id, amount, date, kind');
@@ -395,20 +441,13 @@ export async function syncPluggyItem(
   const claimedManualIds = new Set<string>();
   const existingInvoicePayments = (existingRows || []).filter((r) => r.kind === 'invoice_payment');
 
-  const todayISO = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Sao_Paulo',
-  }).format(new Date());
-  const [curYearStr, curMonthStr] = todayISO.split('-');
-  const lastDayOfCurMonth = new Date(Number(curYearStr), Number(curMonthStr), 0).getDate();
-  const endOfCurrentMonthISO = `${curYearStr}-${curMonthStr}-${String(lastDayOfCurMonth).padStart(
-      2,
-      '0'
-  )}`;
-
   const fromDateObj = new Date(Date.now() - 35 * 24 * 60 * 60 * 1000);
   const fromDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
   }).format(fromDateObj);
+
+  const openCycleSumByAccountId = new Map<string, number>();
+  const futureReservedByAccountId = new Map<string, number>();
 
   const rowsToUpsert: Array<{
     id: string;
@@ -429,7 +468,7 @@ export async function syncPluggyItem(
         acc.name,
         acc.marketingName
     );
-    const openBillId = openBillByAccountId.get(acc.id) || null;
+    const billMeta = billMetaByAccountId.get(acc.id);
 
     const txRes: Response = await fetch(
         `${PLUGGY_BASE_URL}/transactions?accountId=${acc.id}&pageSize=100`,
@@ -439,6 +478,9 @@ export async function syncPluggyItem(
 
     const txJson: { results?: PluggyRawTransaction[] } = await txRes.json();
     const pluggyTxs = txJson.results || [];
+
+    let cardOpenCycleSum = 0;
+    let cardFutureReserved = 0;
 
     for (const tx of pluggyTxs) {
       const pluggyTxId = `pluggy-${tx.id}`;
@@ -450,15 +492,43 @@ export async function syncPluggyItem(
         timeZone: 'America/Sao_Paulo',
       }).format(rawDate);
 
+      // Se for cartão de crédito, acumula parcelas futuras reservadas e gastos em aberto do ciclo
+      if (acc.type === 'CREDIT' && tx.type === 'DEBIT') {
+        const txBillId = tx.creditCardMetadata?.billId || null;
+        const instNum = Number(tx.creditCardMetadata?.installmentNumber || 0);
+        const totalInst = Number(tx.creditCardMetadata?.totalInstallments || 0);
+
+        if (txDate > endOfCurrentMonthISO) {
+          cardFutureReserved += absAmount;
+        } else if (
+            totalInst > 1 &&
+            instNum >= 1 &&
+            instNum < totalInst &&
+            txDate.startsWith(currentMonthPrefix)
+        ) {
+          // Reserva das parcelas dos meses seguintes ainda não lançadas
+          cardFutureReserved += (totalInst - instNum) * absAmount;
+        }
+
+        // Soma compras em aberto que não pertencem à fatura fechada/anterior
+        const belongsToPastBill = txBillId ? billMeta?.pastBillIds.has(txBillId) : false;
+        if (
+            !belongsToPastBill &&
+            txDate <= endOfCurrentMonthISO &&
+            txDate >= fromDate
+        ) {
+          cardOpenCycleSum += absAmount;
+        }
+      }
+
       // Ignora transações fora da janela passada ou lançamentos futuros de parcelas
       if (txDate < fromDate || txDate > endOfCurrentMonthISO) continue;
 
-      // Se o cartão informou a fatura aberta atual e a transação pertence a uma fatura futura, ignora
       if (
           acc.type === 'CREDIT' &&
-          openBillId &&
+          billMeta?.openBillId &&
           tx.creditCardMetadata?.billId &&
-          tx.creditCardMetadata.billId !== openBillId &&
+          tx.creditCardMetadata.billId !== billMeta.openBillId &&
           txDate > todayISO
       ) {
         continue;
@@ -545,6 +615,70 @@ export async function syncPluggyItem(
         item_id: itemId,
       });
     }
+
+    if (acc.type === 'CREDIT') {
+      openCycleSumByAccountId.set(acc.id, cardOpenCycleSum);
+      futureReservedByAccountId.set(acc.id, cardFutureReserved);
+    }
+  }
+
+  // Monta metadados finais de cada cartão usando a fatura do mês ou o saldo em aberto do ciclo
+  const creditCards: BankCreditCard[] = creditCardsDraft.map(
+      ({ acc, bankLabel, openBillAmount, openBillId, openBillDueDate }) => {
+        const rawBalance = Math.abs(Number(acc.balance || 0));
+        const futureReserved = futureReservedByAccountId.get(acc.id) || 0;
+        const openCycleTxSum = openCycleSumByAccountId.get(acc.id) || 0;
+
+        // Se a fatura do mês ainda não fechou (openBillAmount == null), usa o saldo em aberto sem parcelas futuras
+        const openCycleWithoutFuture = Math.max(0, rawBalance - futureReserved);
+        const openCycleAmount =
+            openCycleWithoutFuture > 0 ? openCycleWithoutFuture : openCycleTxSum;
+
+        const rawDueISO = acc.creditData?.balanceDueDate
+            ? String(acc.creditData.balanceDueDate).slice(0, 10)
+            : null;
+        const isDueInPastMonth = rawDueISO ? rawDueISO.slice(0, 7) < currentMonthPrefix : false;
+
+        const resolvedDueDate =
+            openBillDueDate ||
+            (!isDueInPastMonth ? formatPluggyShortDate(rawDueISO) : 'Em aberto');
+
+        return {
+          accountId: acc.id,
+          name: bankLabel,
+          balance: rawBalance,
+          openBillAmount,
+          openBillId,
+          openCycleAmount,
+          creditLimit:
+              acc.creditData?.creditLimit != null ? Number(acc.creditData.creditLimit) : null,
+          availableCreditLimit:
+              acc.creditData?.availableCreditLimit != null
+                  ? Number(acc.creditData.availableCreditLimit)
+                  : null,
+          dueDate: resolvedDueDate,
+          closeDate: formatPluggyShortDate(acc.creditData?.balanceCloseDate),
+          brand: acc.creditData?.brand || null,
+          level: acc.creditData?.level || null,
+        };
+      }
+  );
+
+  const { error: connErr } = await supabaseAdmin.from('finago_bank_connections').upsert({
+    item_id: itemId,
+    connector_name: connectorName,
+    status,
+    last_sync_at: new Date().toISOString(),
+    credit_cards: creditCards,
+  });
+
+  if (connErr) {
+    await supabaseAdmin.from('finago_bank_connections').upsert({
+      item_id: itemId,
+      connector_name: connectorName,
+      status,
+      last_sync_at: new Date().toISOString(),
+    });
   }
 
   if (rowsToUpsert.length > 0) {
