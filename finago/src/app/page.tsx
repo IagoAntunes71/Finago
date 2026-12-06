@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { motion, AnimatePresence } from 'framer-motion';
+import { Session } from '@supabase/supabase-js';
 import { Home, BarChart2, Plus, CreditCard, User, RefreshCw } from 'lucide-react';
 import {
   BankConnection,
@@ -22,6 +23,7 @@ import {
   getTodayISO,
   INITIAL_DATE_INFO,
 } from '@/utils/financeHelpers';
+import { getSupabaseBrowser } from '@/lib/supabase';
 import {
   SPRING_SNAPPY,
   ToastContainer,
@@ -31,6 +33,7 @@ import { HomeTab } from '@/components/finago/HomeTab';
 import { SummaryTab } from '@/components/finago/SummaryTab';
 import { BanksTab } from '@/components/finago/BanksTab';
 import { ProfileTab } from '@/components/finago/ProfileTab';
+import { AuthScreen } from '@/components/finago/AuthScreen';
 import {
   AddTransactionModal,
   EditTransactionModal,
@@ -41,10 +44,10 @@ const PluggyConnect = dynamic(
     { ssr: false }
 );
 
-const API_TOKEN = process.env.NEXT_PUBLIC_FINAGO_TOKEN || '';
-const LOCAL_AVATAR_KEY = 'finago_profile_avatar';
-
 export default function FinagoApp() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
   const [activeTab, setActiveTab] = useState<'inicio' | 'resumo' | 'cartoes' | 'perfil'>('inicio');
   const [config, setConfig] = useState<BudgetConfig>(DEFAULT_CONFIG);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -76,6 +79,14 @@ export default function FinagoApp() {
 
   const toastTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
+  const authHeaders = useCallback(
+      (extra?: Record<string, string>): Record<string, string> => ({
+        ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+        ...(extra || {}),
+      }),
+      [session?.access_token]
+  );
+
   const pushToast = useCallback(
       (titleText: string, subtitleText?: string, variant: ToastMessage['variant'] = 'success') => {
         const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -92,10 +103,30 @@ export default function FinagoApp() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  // Monitora sessão Supabase Auth
+  useEffect(() => {
+    const supabase = getSupabaseBrowser();
+
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session ?? null);
+      setAuthReady(true);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession ?? null);
+      setAuthReady(true);
+    });
+
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
   const syncFromCloud = useCallback(async () => {
+    if (!session?.access_token) return;
     setSyncing(true);
     try {
-      const headers = { 'x-api-key': API_TOKEN };
+      const headers = authHeaders();
       const [txRes, cfgRes, connRes] = await Promise.all([
         fetch('/api/transactions', { headers }),
         fetch('/api/config', { headers }),
@@ -109,9 +140,10 @@ export default function FinagoApp() {
       if (cfgRes.ok) {
         const cfgData = await cfgRes.json();
         if (cfgData.config) {
+          const avatarKey = `finago_avatar_${session.user.id}`;
           const localAvatar =
               typeof window !== 'undefined'
-                  ? window.localStorage.getItem(LOCAL_AVATAR_KEY) || undefined
+                  ? window.localStorage.getItem(avatarKey) || undefined
                   : undefined;
           setConfig({
             ...cfgData.config,
@@ -128,9 +160,9 @@ export default function FinagoApp() {
     } finally {
       setSyncing(false);
     }
-  }, []);
+  }, [session?.access_token, session?.user?.id, authHeaders]);
 
-  // Relógio em tempo real para saudação (Bom dia / Boa tarde / Boa noite) e data
+  // Relógio em tempo real para saudação e data
   useEffect(() => {
     const refreshClock = () => setDateInfo(getBrazilDateInfo(new Date()));
     refreshClock();
@@ -150,29 +182,31 @@ export default function FinagoApp() {
   }, []);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const savedAvatar = window.localStorage.getItem(LOCAL_AVATAR_KEY);
-      if (savedAvatar) {
-        setConfig((prev) => ({ ...prev, avatarUrl: savedAvatar }));
-      }
+    if (session?.access_token) {
+      syncFromCloud();
     }
-    syncFromCloud();
-  }, [syncFromCloud]);
+  }, [session?.access_token, syncFromCloud]);
 
   const metrics = useMemo(
       () => computeFinanceMetrics(transactions, config, dateInfo, connections),
       [transactions, config, dateInfo, connections]
   );
 
+  async function handleSignOut() {
+    const supabase = getSupabaseBrowser();
+    await supabase.auth.signOut();
+    setTransactions([]);
+    setConnections([]);
+    setConfig(DEFAULT_CONFIG);
+    setActiveTab('inicio');
+  }
+
   async function handleOpenPluggyConnect(existingItemId?: string) {
     setSyncingBanks(true);
     try {
       const res = await fetch('/api/open-finance/connect-token', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': API_TOKEN,
-        },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(existingItemId ? { itemId: existingItemId } : {}),
       });
       const data = await res.json();
@@ -193,10 +227,7 @@ export default function FinagoApp() {
     try {
       const res = await fetch('/api/open-finance/sync', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': API_TOKEN,
-        },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(specificItem || {}),
       });
       const data = await res.json();
@@ -223,11 +254,32 @@ export default function FinagoApp() {
     }
   }
 
+  async function handleSaveManualOpenAmount(
+      itemId: string,
+      accountId: string,
+      amount: number | null
+  ) {
+    const res = await fetch('/api/open-finance/sync', {
+      method: 'PATCH',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ itemId, accountId, manualOpenAmount: amount }),
+    });
+    const data = await res.json();
+    if (res.ok && data.connections) {
+      setConnections(data.connections);
+      pushToast(
+          amount ? 'Valor em aberto atualizado' : 'Ajuste removido',
+          amount ? `Fatura em aberto definida para ${formatBRL(amount)}` : undefined,
+          'success'
+      );
+    }
+  }
+
   async function handleRemoveConnection(itemId: string, name: string) {
     setConnections((prev) => prev.filter((c) => c.item_id !== itemId));
     await fetch(`/api/open-finance/sync?itemId=${encodeURIComponent(itemId)}`, {
       method: 'DELETE',
-      headers: { 'x-api-key': API_TOKEN },
+      headers: authHeaders(),
     });
     pushToast('Conexão removida', `${name} foi desconectado do Finago.`, 'info');
   }
@@ -262,10 +314,7 @@ export default function FinagoApp() {
 
     await fetch('/api/transactions', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': API_TOKEN,
-      },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(newTx),
     });
 
@@ -284,10 +333,7 @@ export default function FinagoApp() {
 
     await fetch('/api/transactions', {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': API_TOKEN,
-      },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ id: tx.id, category: newCategory }),
     });
 
@@ -301,7 +347,7 @@ export default function FinagoApp() {
 
     await fetch(`/api/transactions?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
-      headers: { 'x-api-key': API_TOKEN },
+      headers: authHeaders(),
     });
 
     pushToast('Lançamento excluído', removed?.title, 'info');
@@ -312,10 +358,7 @@ export default function FinagoApp() {
     try {
       await fetch('/api/config', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': API_TOKEN,
-        },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(nextConfig),
       });
       pushToast(feedbackTitle, feedbackSub, 'success');
@@ -337,11 +380,12 @@ export default function FinagoApp() {
   async function handleUpdateAvatar(avatarUrl: string | undefined) {
     const nextConfig: BudgetConfig = { ...config, avatarUrl };
     setConfig(nextConfig);
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && session?.user?.id) {
+      const avatarKey = `finago_avatar_${session.user.id}`;
       if (avatarUrl) {
-        window.localStorage.setItem(LOCAL_AVATAR_KEY, avatarUrl);
+        window.localStorage.setItem(avatarKey, avatarUrl);
       } else {
-        window.localStorage.removeItem(LOCAL_AVATAR_KEY);
+        window.localStorage.removeItem(avatarKey);
       }
     }
     await persistConfig(
@@ -363,10 +407,7 @@ export default function FinagoApp() {
         setIsModalOpen(false);
         await fetch('/api/transactions', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-api-key': API_TOKEN,
-          },
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(imported),
         });
         pushToast('Extrato importado', `${imported.length} lançamentos salvos na nuvem.`, 'success');
@@ -376,6 +417,21 @@ export default function FinagoApp() {
     };
     reader.readAsText(file);
     e.target.value = '';
+  }
+
+  if (!authReady) {
+    return (
+        <div className="mx-auto flex min-h-screen max-w-md items-center justify-center bg-[#0B0E0C] text-[#9CA8A0]">
+          <div className="flex items-center gap-2.5 text-sm font-medium">
+            <RefreshCw className="h-4 w-4 animate-spin text-[#22C55E]" />
+            Carregando Finago...
+          </div>
+        </div>
+    );
+  }
+
+  if (!session) {
+    return <AuthScreen onAuthenticated={syncFromCloud} />;
   }
 
   const selectableBankNames = Array.from(
@@ -485,11 +541,13 @@ export default function FinagoApp() {
                       setAmountInput(String(amount.toFixed(2)));
                       setIsModalOpen(true);
                     }}
+                    onSaveManualOpenAmount={handleSaveManualOpenAmount}
                 />
             )}
 
             {activeTab === 'perfil' && (
                 <ProfileTab
+                    userEmail={session.user.email || ''}
                     config={config}
                     setConfig={setConfig}
                     connections={connections}
@@ -505,6 +563,7 @@ export default function FinagoApp() {
                     onRemoveConnection={handleRemoveConnection}
                     onFileImport={handleFileImport}
                     onSyncCloud={syncFromCloud}
+                    onSignOut={handleSignOut}
                 />
             )}
           </AnimatePresence>

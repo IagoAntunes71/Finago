@@ -1,8 +1,31 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 
-export const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
-    auth: { persistSession: false },
+export const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+    auth: {
+        autoRefreshToken: false,
+        persistSession: false,
+    },
 });
+
+let browserClient: SupabaseClient | null = null;
+
+export function getSupabaseBrowser(): SupabaseClient {
+    if (!browserClient) {
+        if (!supabaseUrl || !anonKey) {
+            throw new Error(
+                'Configure NEXT_PUBLIC_SUPABASE_URL e NEXT_PUBLIC_SUPABASE_ANON_KEY nas variáveis de ambiente.'
+            );
+        }
+        browserClient = createClient(supabaseUrl, anonKey, {
+            auth: {
+                persistSession: true,
+                autoRefreshToken: true,
+            },
+        });
+    }
+    return browserClient;
+}

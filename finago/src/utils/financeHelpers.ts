@@ -9,7 +9,7 @@ export const BANK_ACCENT_COLORS = ['#22C55E', '#38BDF8', '#F59E0B', '#F472B6'];
 
 export const DEFAULT_CONFIG: BudgetConfig = {
     userName: 'Iago',
-    monthlyBudget: 3250,
+    monthlyBudget: 2000,
     invoiceDueDate: '5/12',
     initialInvoiceAmount: 0,
 };
@@ -29,6 +29,7 @@ export interface DateInfo {
 export interface BankInvoiceSummary {
     cardKey: string;
     itemId: string;
+    accountId: string;
     bankName: string;
     viaAggregator: string | null;
     color: string;
@@ -39,6 +40,7 @@ export interface BankInvoiceSummary {
     closeDate: string | null;
     rawBillsCount?: number;
     rawTxCount?: number;
+    isManualOpenValue?: boolean;
     isQuitacaoCard?: boolean;
     cardTransactions: Transaction[];
 }
@@ -312,12 +314,27 @@ export function computeFinanceMetrics(
                     computedCycleCharges
                 );
 
-                const invoiceAmount =
-                    officialMonthBill !== null ? officialMonthBill : openCycleMonthAmount;
+                const manualAmount =
+                    card.manualOpenAmount != null && Number(card.manualOpenAmount) > 0
+                        ? Number(card.manualOpenAmount)
+                        : null;
+
+                let invoiceAmount = 0;
+                let isManualOpenValue = false;
+
+                if (officialMonthBill !== null) {
+                    invoiceAmount = officialMonthBill;
+                } else if (openCycleMonthAmount > 0) {
+                    invoiceAmount = openCycleMonthAmount;
+                } else if (manualAmount !== null) {
+                    invoiceAmount = manualAmount;
+                    isManualOpenValue = true;
+                }
 
                 bankInvoices.push({
                     cardKey: `${conn.item_id}-${card.accountId}`,
                     itemId: conn.item_id,
+                    accountId: card.accountId,
                     bankName: cardBankName,
                     viaAggregator: isAggregator ? conn.connector_name : null,
                     color,
@@ -330,6 +347,7 @@ export function computeFinanceMetrics(
                     closeDate: card.closeDate || null,
                     rawBillsCount: card.rawBillsCount,
                     rawTxCount: card.rawTxCount,
+                    isManualOpenValue,
                     cardTransactions: cardTxs,
                 });
             }
@@ -350,6 +368,7 @@ export function computeFinanceMetrics(
             bankInvoices.push({
                 cardKey: conn.item_id,
                 itemId: conn.item_id,
+                accountId: conn.item_id,
                 bankName: displayConnName,
                 viaAggregator: null,
                 color,
@@ -373,6 +392,7 @@ export function computeFinanceMetrics(
         bankInvoices.push({
             cardKey: 'quitacao-faturas',
             itemId: 'quitacao-faturas',
+            accountId: 'quitacao-faturas',
             bankName: 'Quitação',
             viaAggregator: null,
             color: '#22C55E',

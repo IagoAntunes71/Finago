@@ -13,6 +13,7 @@ import {
     Settings2,
     Trash2,
     Camera,
+    LogOut,
 } from 'lucide-react';
 import { BankConnection, BudgetConfig } from '@/types/finance';
 import { formatBRL } from '@/utils/parsers';
@@ -51,6 +52,7 @@ function compressImageToDataUrl(file: File, maxSize = 256): Promise<string> {
 }
 
 export function ProfileTab({
+                               userEmail,
                                config,
                                setConfig,
                                connections,
@@ -66,7 +68,9 @@ export function ProfileTab({
                                onRemoveConnection,
                                onFileImport,
                                onSyncCloud,
+                               onSignOut,
                            }: {
+    userEmail: string;
     config: BudgetConfig;
     setConfig: React.Dispatch<React.SetStateAction<BudgetConfig>>;
     connections: BankConnection[];
@@ -82,6 +86,7 @@ export function ProfileTab({
     onRemoveConnection: (itemId: string, name: string) => void;
     onFileImport: (e: React.ChangeEvent<HTMLInputElement>) => void;
     onSyncCloud: () => void;
+    onSignOut: () => void;
 }) {
     const importInputRef = useRef<HTMLInputElement | null>(null);
     const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -129,7 +134,6 @@ export function ProfileTab({
                         </motion.button>
                     </div>
 
-                    {/* Avatar Circular + Seletor de Foto */}
                     <div className="mt-4 flex flex-col items-center px-5 text-center">
                         <div className="relative">
                             <button
@@ -171,7 +175,10 @@ export function ProfileTab({
                         <h2 className="mt-3.5 text-xl font-bold tracking-tight text-[#F5F7F5]">
                             {config.userName}
                         </h2>
-                        <p className="mt-0.5 font-mono text-xs text-[#9CA8A0]">
+                        <p className="mt-0.5 font-mono text-[11px] text-[#9CA8A0]">
+                            {userEmail}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-[#6E7771]">
                             Teto {formatBRL(config.monthlyBudget, false)} · {activeBanksCount}{' '}
                             {activeBanksCount === 1 ? 'banco ativo' : 'bancos ativos'}
                         </p>
@@ -291,7 +298,7 @@ export function ProfileTab({
                         </AnimatePresence>
                     </div>
 
-                    {/* 2. Bancos Conectados (com badge contador) */}
+                    {/* 2. Bancos Conectados */}
                     <div>
                         <button
                             type="button"
@@ -333,8 +340,7 @@ export function ProfileTab({
                                     <div className="space-y-3 rounded-2xl border border-white/[0.07] bg-[#1A211D] p-3.5">
                                         <div className="flex items-center justify-between">
                                             <p className="text-[11px] leading-relaxed text-[#9CA8A0]">
-                                                Gerencie <strong className="text-[#F5F7F5]">MeuPluggy</strong> ou conecte
-                                                novos bancos.
+                                                Gerencie seus bancos conectados no seu perfil.
                                             </p>
 
                                             {connections.length > 0 && (
@@ -567,18 +573,15 @@ export function ProfileTab({
                     </button>
                 </div>
 
-                {/* AÇÃO INFERIOR */}
+                {/* SAIR DA CONTA */}
                 <div className="border-t border-white/[0.07] px-4 py-3.5">
                     <button
                         type="button"
-                        onClick={() => onSyncAllBanks()}
-                        disabled={syncingBanks}
-                        className="flex w-full items-center justify-center gap-2 rounded-xl py-1.5 text-xs font-semibold text-[#9CA8A0] transition hover:text-[#22C55E] disabled:opacity-50"
+                        onClick={onSignOut}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl py-1.5 text-xs font-semibold text-rose-400 transition hover:bg-rose-500/10"
                     >
-                        <RefreshCw
-                            className={`h-3.5 w-3.5 ${syncingBanks ? 'animate-spin text-[#22C55E]' : ''}`}
-                        />
-                        {syncingBanks ? 'Atualizando Open Finance...' : 'Atualizar Open Finance'}
+                        <LogOut className="h-3.5 w-3.5" />
+                        Sair da conta
                     </button>
                 </div>
             </div>

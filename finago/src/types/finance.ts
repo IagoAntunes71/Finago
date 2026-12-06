@@ -35,6 +35,7 @@ export interface BankCreditCard {
     openBillAmount?: number | null;
     openBillId?: string | null;
     openCycleAmount?: number | null;
+    manualOpenAmount?: number | null;
     rawBillsCount?: number;
     rawTxCount?: number;
     creditLimit: number | null;

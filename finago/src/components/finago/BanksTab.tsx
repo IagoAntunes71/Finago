@@ -1,8 +1,8 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { CheckCircle2, RefreshCw, ChevronDown } from 'lucide-react';
+import { CheckCircle2, RefreshCw, ChevronDown, Pencil } from 'lucide-react';
 import { formatBRL } from '@/utils/parsers';
 import {
     CATEGORY_META,
@@ -27,6 +27,7 @@ export function BanksTab({
                              setExpandedCardKey,
                              onSyncAll,
                              onOpenQuitacao,
+                             onSaveManualOpenAmount,
                          }: {
     dateInfo: DateInfo;
     metrics: MetricsType;
@@ -35,10 +36,12 @@ export function BanksTab({
     setExpandedCardKey: (key: string | null) => void;
     onSyncAll: () => void;
     onOpenQuitacao: (bankName: string, amount: number) => void;
+    onSaveManualOpenAmount: (itemId: string, accountId: string, amount: number | null) => void;
 }) {
     const { bankCardsOnly, bankInvoices } = metrics;
+    const [editingOpenCardKey, setEditingOpenCardKey] = useState<string | null>(null);
+    const [manualValueInput, setManualValueInput] = useState('');
 
-    // Apenas os bancos de cartão entram na barra e no total consolidado (Quitação fica fora)
     const barSegments = bankCardsOnly.filter((b) => b.invoiceAmount > 0);
     const barSegmentsTotal = barSegments.reduce((s, b) => s + b.invoiceAmount, 0);
 
@@ -171,6 +174,7 @@ export function BanksTab({
                     <div className="space-y-2.5">
                         {bankInvoices.map((bank, idx) => {
                             const isExpanded = expandedCardKey === bank.cardKey;
+                            const isEditingThisCard = editingOpenCardKey === bank.cardKey;
                             const monthPercentOfLimit =
                                 !bank.isQuitacaoCard && bank.creditLimit && bank.creditLimit > 0
                                     ? Math.min(100, (bank.invoiceAmount / bank.creditLimit) * 100)
@@ -179,11 +183,7 @@ export function BanksTab({
                             const isNubank = bank.bankName.toLowerCase() === 'nubank';
                             const isMercadoPago = bank.bankName.toLowerCase() === 'mercado pago';
                             const isQuitacao = Boolean(bank.isQuitacaoCard);
-                            const missingOpenFeed =
-                                !isQuitacao &&
-                                bank.invoiceAmount === 0 &&
-                                (bank.rawBillsCount ?? 0) === 0 &&
-                                (bank.rawTxCount ?? 0) === 0;
+                            const isOpenStatement = !isQuitacao && bank.dueDate === 'Em aberto';
 
                             return (
                                 <motion.div
@@ -235,7 +235,7 @@ export function BanksTab({
                                                                 ? 'pagamento registrado'
                                                                 : 'pagamentos registrados'
                                                         }`
-                                                        : bank.dueDate === 'Em aberto'
+                                                        : isOpenStatement
                                                             ? `Fatura do mês · Em aberto${
                                                                 bank.closeDate ? ` · Fecha ${bank.closeDate}` : ''
                                                             }`
@@ -273,7 +273,7 @@ export function BanksTab({
                                                     className="h-full rounded-full"
                                                 />
                                             </div>
-                                            <div className="mt-1.5 flex justify-between font-mono text-[10px] text-[#6E7771]">
+                                            <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-[#6E7771]">
                         <span>
                           Limite:{' '}
                             {bank.creditLimit ? formatBRL(bank.creditLimit, false) : '--'}
@@ -282,13 +282,71 @@ export function BanksTab({
                                                     <span>Disp.: {formatBRL(bank.availableLimit, false)}</span>
                                                 )}
                                             </div>
-                                            {missingOpenFeed && (
-                                                <p className="mt-2 rounded-lg border border-white/[0.06] bg-white/[0.03] px-2.5 py-1.5 text-[10.5px] leading-relaxed text-[#9CA8A0]">
-                                                    O banco ainda não enviou os lançamentos da fatura aberta via Open Finance
-                                                    {bank.closeDate ? ` (fechamento em ${bank.closeDate})` : ''}. Você pode
-                                                    anotar no <strong className="text-[#F5F7F5]">+</strong> ou importar o
-                                                    extrato CSV/OFX.
-                                                </p>
+
+                                            {isOpenStatement && !isEditingThisCard && (
+                                                <div className="mt-2 flex items-center justify-between rounded-lg border border-white/[0.06] bg-white/[0.03] px-2.5 py-1.5">
+                          <span className="text-[10.5px] text-[#9CA8A0]">
+                            {bank.invoiceAmount === 0
+                                ? 'Banco ainda não enviou os itens antes do fechamento'
+                                : bank.isManualOpenValue
+                                    ? 'Total até hoje informado por você'
+                                    : 'Ciclo em aberto sincronizado'}
+                          </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setEditingOpenCardKey(bank.cardKey);
+                                                            setManualValueInput(
+                                                                bank.invoiceAmount > 0
+                                                                    ? bank.invoiceAmount.toFixed(2).replace('.', ',')
+                                                                    : ''
+                                                            );
+                                                        }}
+                                                        className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-semibold text-[#38BDF8] hover:underline"
+                                                    >
+                                                        <Pencil className="h-2.5 w-2.5" />
+                                                        {bank.invoiceAmount === 0 ? 'Informar valor' : 'Ajustar'}
+                                                    </button>
+                                                </div>
+                                            )}
+
+                                            {isEditingThisCard && (
+                                                <form
+                                                    onSubmit={(e) => {
+                                                        e.preventDefault();
+                                                        const parsed = parseFloat(manualValueInput.replace(',', '.'));
+                                                        onSaveManualOpenAmount(
+                                                            bank.itemId,
+                                                            bank.accountId,
+                                                            !isNaN(parsed) && parsed > 0 ? parsed : null
+                                                        );
+                                                        setEditingOpenCardKey(null);
+                                                    }}
+                                                    className="mt-2 flex items-center gap-2 rounded-xl border border-[#009EE3]/40 bg-[#131815] p-2"
+                                                >
+                                                    <input
+                                                        type="text"
+                                                        inputMode="decimal"
+                                                        placeholder="Ex: 382,63"
+                                                        value={manualValueInput}
+                                                        onChange={(e) => setManualValueInput(e.target.value)}
+                                                        className="w-full rounded-lg border border-white/[0.08] bg-[#1A211D] px-2.5 py-1.5 font-mono text-xs text-[#F5F7F5] outline-none focus:border-[#009EE3]"
+                                                        autoFocus
+                                                    />
+                                                    <button
+                                                        type="submit"
+                                                        className="shrink-0 rounded-lg bg-[#009EE3] px-3 py-1.5 text-xs font-bold text-[#051B24]"
+                                                    >
+                                                        Salvar
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditingOpenCardKey(null)}
+                                                        className="shrink-0 rounded-lg px-2 py-1.5 text-xs text-[#9CA8A0]"
+                                                    >
+                                                        Cancelar
+                                                    </button>
+                                                </form>
                                             )}
                                         </div>
                                     )}

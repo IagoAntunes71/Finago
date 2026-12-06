@@ -1,36 +1,40 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
+import { requireAuthUser } from '@/lib/serverAuth';
 import { BudgetConfig } from '@/types/finance';
 
-function isAuthorized(req: NextRequest): boolean {
-    const expected = process.env.NEXT_PUBLIC_FINAGO_TOKEN;
-    if (!expected) return true;
-    const headerToken =
-        req.headers.get('x-api-key') ||
-        req.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
-    return headerToken === expected;
-}
-
 export async function GET(req: NextRequest) {
-    if (!isAuthorized(req)) {
+    const user = await requireAuthUser(req);
+    if (!user) {
         return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
     }
 
     const { data, error } = await supabaseAdmin
         .from('finago_config')
         .select('*')
-        .eq('id', 1)
-        .single();
+        .eq('user_id', user.id)
+        .maybeSingle();
 
     if (error || !data) {
-        return NextResponse.json({ config: null });
+        const defaultName =
+            String(user.user_metadata?.full_name || '').trim() ||
+            String(user.email || '').split('@')[0] ||
+            'Usuário';
+        return NextResponse.json({
+            config: {
+                userName: defaultName,
+                monthlyBudget: 2000,
+                invoiceDueDate: '10/12',
+                initialInvoiceAmount: 0,
+            } satisfies BudgetConfig,
+        });
     }
 
     const config: BudgetConfig = {
         userName: data.user_name,
         monthlyBudget: Number(data.monthly_budget),
         invoiceDueDate: data.invoice_due_date,
-        initialInvoiceAmount: Number(data.initial_invoice_amount),
+        initialInvoiceAmount: Number(data.initial_invoice_amount || 0),
         avatarUrl: data.avatar_url || undefined,
     };
 
@@ -38,14 +42,15 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-    if (!isAuthorized(req)) {
+    const user = await requireAuthUser(req);
+    if (!user) {
         return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
     }
 
     const body: BudgetConfig = await req.json();
 
-    const payloadWithAvatar = {
-        id: 1,
+    const payload = {
+        user_id: user.id,
         user_name: body.userName,
         monthly_budget: Number(body.monthlyBudget),
         invoice_due_date: body.invoiceDueDate,
@@ -53,13 +58,15 @@ export async function POST(req: NextRequest) {
         avatar_url: body.avatarUrl || null,
     };
 
-    const { error } = await supabaseAdmin.from('finago_config').upsert(payloadWithAvatar);
+    const { error } = await supabaseAdmin
+        .from('finago_config')
+        .upsert(payload, { onConflict: 'user_id' });
 
     if (error) {
-        const { avatar_url: _ignored, ...fallbackPayload } = payloadWithAvatar;
+        const { avatar_url: _ignored, ...fallbackPayload } = payload;
         const { error: fallbackError } = await supabaseAdmin
             .from('finago_config')
-            .upsert(fallbackPayload);
+            .upsert(fallbackPayload, { onConflict: 'user_id' });
 
         if (fallbackError) {
             return NextResponse.json({ error: fallbackError.message }, { status: 500 });
