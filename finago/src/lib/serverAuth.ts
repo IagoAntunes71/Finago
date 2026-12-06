@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { createClient, User } from '@supabase/supabase-js';
+import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabase';
 
 const LEGACY_OWNER_EMAIL = (
@@ -8,36 +8,82 @@ const LEGACY_OWNER_EMAIL = (
     .trim()
     .toLowerCase();
 
+let adminVerified: boolean | null = null;
+
+function createUserScopedClient(token: string): SupabaseClient | null {
+    const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+    const anonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+    if (!supabaseUrl || !anonKey || !token) return null;
+
+    return createClient(supabaseUrl, anonKey, {
+        auth: {
+            autoRefreshToken: false,
+            persistSession: false,
+        },
+        global: {
+            headers: {
+                Authorization: `Bearer ${token}`,
+            },
+        },
+    });
+}
+
+async function isAdminClientHealthy(): Promise<boolean> {
+    if (adminVerified !== null) return adminVerified;
+
+    const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+    const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+
+    if (!supabaseUrl || !serviceRoleKey || typeof supabaseAdmin?.from !== 'function') {
+        adminVerified = false;
+        return false;
+    }
+
+    try {
+        const { error } = await supabaseAdmin
+            .from('finago_config')
+            .select('user_id')
+            .limit(1);
+
+        if (
+            error &&
+            /invalid api key|jwt|unauthorized|apikey/i.test(error.message || '')
+        ) {
+            adminVerified = false;
+            return false;
+        }
+
+        adminVerified = true;
+        return true;
+    } catch {
+        adminVerified = false;
+        return false;
+    }
+}
+
 export async function requireAuthUser(req: NextRequest): Promise<User | null> {
-    const authHeader = req.headers.get('authorization') || req.headers.get('Authorization') || '';
+    const authHeader =
+        req.headers.get('authorization') || req.headers.get('Authorization') || '';
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
 
     if (!token || token === 'undefined' || token === 'null') {
         return null;
     }
 
-    try {
-        if (supabaseAdmin && typeof supabaseAdmin.auth?.getUser === 'function') {
+    if (await isAdminClientHealthy()) {
+        try {
             const { data, error } = await supabaseAdmin.auth.getUser(token);
             if (!error && data?.user) {
                 return data.user;
             }
+        } catch {
+            // Continua para validação via chave pública
         }
-    } catch {
-        // Tenta validar via cliente público abaixo
     }
 
-    const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
-    const anonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
-
-    if (supabaseUrl && anonKey) {
+    const fallbackClient = createUserScopedClient(token);
+    if (fallbackClient) {
         try {
-            const fallbackClient = createClient(supabaseUrl, anonKey, {
-                auth: {
-                    autoRefreshToken: false,
-                    persistSession: false,
-                },
-            });
             const { data, error } = await fallbackClient.auth.getUser(token);
             if (!error && data?.user) {
                 return data.user;
@@ -48,6 +94,28 @@ export async function requireAuthUser(req: NextRequest): Promise<User | null> {
     }
 
     return null;
+}
+
+export async function getAuthContext(
+    req: NextRequest
+): Promise<{ user: User; db: SupabaseClient } | null> {
+    const authHeader =
+        req.headers.get('authorization') || req.headers.get('Authorization') || '';
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+
+    const user = await requireAuthUser(req);
+    if (!user) return null;
+
+    const adminOk = await isAdminClientHealthy();
+    if (adminOk) {
+        await claimLegacyDataForOwner(user).catch(() => null);
+        return { user, db: supabaseAdmin };
+    }
+
+    const userDb = createUserScopedClient(token);
+    if (!userDb) return null;
+
+    return { user, db: userDb };
 }
 
 export async function claimLegacyDataForOwner(
@@ -64,7 +132,7 @@ export async function claimLegacyDataForOwner(
         return;
     }
 
-    if (!supabaseAdmin || typeof supabaseAdmin.from !== 'function') {
+    if (!(await isAdminClientHealthy())) {
         return;
     }
 

@@ -1,16 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabaseAdmin } from '@/lib/supabase';
-import { requireAuthUser } from '@/lib/serverAuth';
+import { getAuthContext } from '@/lib/serverAuth';
 import { CategoryRule, CategoryType } from '@/types/finance';
 import { normalizeForMatch } from '@/utils/financeHelpers';
 
 export async function GET(req: NextRequest) {
-    const user = await requireAuthUser(req);
-    if (!user) {
+    const auth = await getAuthContext(req);
+    if (!auth) {
         return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
     }
 
-    const { data, error } = await supabaseAdmin
+    const { user, db } = auth;
+
+    const { data, error } = await db
         .from('finago_category_rules')
         .select('*')
         .eq('user_id', user.id)
@@ -31,11 +32,12 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-    const user = await requireAuthUser(req);
-    if (!user) {
+    const auth = await getAuthContext(req);
+    if (!auth) {
         return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
     }
 
+    const { user, db } = auth;
     const body = await req.json();
     const keyword = normalizeForMatch(body?.keyword);
     const category = String(body?.category || '') as CategoryType;
@@ -47,7 +49,7 @@ export async function POST(req: NextRequest) {
         );
     }
 
-    const { error } = await supabaseAdmin
+    const { error } = await db
         .from('finago_category_rules')
         .upsert(
             {
@@ -62,8 +64,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    // Aplica a regra imediatamente em lançamentos parecidos já salvos do usuário
-    const { data: userTxs } = await supabaseAdmin
+    const { data: userTxs } = await db
         .from('finago_transactions')
         .select('id, title')
         .eq('user_id', user.id);
@@ -73,14 +74,14 @@ export async function POST(req: NextRequest) {
         .map((tx) => tx.id);
 
     if (matchingIds.length > 0) {
-        await supabaseAdmin
+        await db
             .from('finago_transactions')
             .update({ category })
             .in('id', matchingIds)
             .eq('user_id', user.id);
     }
 
-    const { data: updatedRules } = await supabaseAdmin
+    const { data: updatedRules } = await db
         .from('finago_category_rules')
         .select('*')
         .eq('user_id', user.id)
@@ -101,18 +102,19 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-    const user = await requireAuthUser(req);
-    if (!user) {
+    const auth = await getAuthContext(req);
+    if (!auth) {
         return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
     }
 
+    const { user, db } = auth;
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
     if (!id) {
         return NextResponse.json({ error: 'ID obrigatório' }, { status: 400 });
     }
 
-    await supabaseAdmin
+    await db
         .from('finago_category_rules')
         .delete()
         .eq('id', id)

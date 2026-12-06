@@ -1,3 +1,4 @@
+import { SupabaseClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabase';
 import {
   BankConnection,
@@ -402,17 +403,19 @@ async function fetchCurrentCycleBill(
 export async function syncPluggyItem(
     itemId: string,
     fallbackConnectorName = 'Banco conectado',
-    userId?: string
+    userId?: string,
+    dbClient?: SupabaseClient
 ): Promise<{
   importedCount: number;
   accountsCount: number;
   connectorName: string;
   creditCards: BankCreditCard[];
 }> {
+  const db = dbClient || supabaseAdmin;
   const apiKey = await getPluggyApiKey();
   const headers = { 'X-API-KEY': apiKey };
 
-  const { data: prevConnRow } = await supabaseAdmin
+  const { data: prevConnRow } = await db
       .from('finago_bank_connections')
       .select('credit_cards, user_id')
       .eq('item_id', itemId)
@@ -428,7 +431,7 @@ export async function syncPluggyItem(
 
   let userRules: Array<{ keyword: string; category: CategoryType }> = [];
   if (resolvedUserId) {
-    const { data: rulesRows } = await supabaseAdmin
+    const { data: rulesRows } = await db
         .from('finago_category_rules')
         .select('keyword, category')
         .eq('user_id', resolvedUserId);
@@ -438,7 +441,6 @@ export async function syncPluggyItem(
     }));
   }
 
-  // Solicita atualização em segundo plano na Pluggy caso esteja elegível
   await fetch(`${PLUGGY_BASE_URL}/items/${itemId}`, {
     method: 'PATCH',
     headers: {
@@ -561,7 +563,7 @@ export async function syncPluggyItem(
 
   let firstName = '';
   if (resolvedUserId) {
-    const { data: cfgData } = await supabaseAdmin
+    const { data: cfgData } = await db
         .from('finago_config')
         .select('user_name')
         .eq('user_id', resolvedUserId)
@@ -569,7 +571,7 @@ export async function syncPluggyItem(
     firstName = normalizeText(cfgData?.user_name || '').split(' ')[0];
   }
 
-  let existingQuery = supabaseAdmin
+  let existingQuery = db
       .from('finago_transactions')
       .select('id, amount, date, kind, category');
   if (resolvedUserId) {
@@ -811,22 +813,31 @@ export async function syncPluggyItem(
       }
   );
 
-  await supabaseAdmin.from('finago_bank_connections').upsert({
-    item_id: itemId,
-    ...(resolvedUserId ? { user_id: resolvedUserId } : {}),
-    connector_name: connectorName,
-    status,
-    last_sync_at: new Date().toISOString(),
-    credit_cards: creditCards,
-  });
+  const { error: connUpsertError } = await db
+      .from('finago_bank_connections')
+      .upsert(
+          {
+            item_id: itemId,
+            ...(resolvedUserId ? { user_id: resolvedUserId } : {}),
+            connector_name: connectorName,
+            status,
+            last_sync_at: new Date().toISOString(),
+            credit_cards: creditCards,
+          },
+          { onConflict: 'item_id' }
+      );
+
+  if (connUpsertError) {
+    throw new Error(`Erro ao salvar banco no Supabase: ${connUpsertError.message}`);
+  }
 
   if (rowsToUpsert.length > 0) {
-    const { error: upsertError } = await supabaseAdmin
+    const { error: upsertError } = await db
         .from('finago_transactions')
-        .upsert(rowsToUpsert);
+        .upsert(rowsToUpsert, { onConflict: 'id' });
 
     if (upsertError) {
-      throw new Error(`Erro ao salvar no Supabase: ${upsertError.message}`);
+      throw new Error(`Erro ao salvar lançamentos no Supabase: ${upsertError.message}`);
     }
   }
 
