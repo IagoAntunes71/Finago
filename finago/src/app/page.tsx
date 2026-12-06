@@ -1,7 +1,14 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
+import {
+  motion,
+  AnimatePresence,
+  useSpring,
+  useTransform,
+  PanInfo,
+} from 'framer-motion';
 import {
   Home,
   BarChart2,
@@ -19,6 +26,11 @@ import {
   RefreshCw,
   Trash2,
   Landmark,
+  ArrowUpRight,
+  SlidersHorizontal,
+  Check,
+  AlertCircle,
+  Sparkles,
 } from 'lucide-react';
 import {
   BudgetConfig,
@@ -36,6 +48,9 @@ const PluggyConnect = dynamic(
 
 const API_TOKEN = process.env.NEXT_PUBLIC_FINAGO_TOKEN || '';
 
+const SPRING_SNAPPY = { type: 'spring' as const, stiffness: 380, damping: 30 };
+const SPRING_GENTLE = { type: 'spring' as const, stiffness: 280, damping: 28 };
+
 const DEFAULT_CONFIG: BudgetConfig = {
   userName: 'Iago',
   monthlyBudget: 3250,
@@ -49,6 +64,8 @@ interface DateInfo {
   monthLabel: string;
   lastDayLabel: string;
   remainingDays: number;
+  dayOfMonth: number;
+  lastDayOfMonth: number;
   formattedHeaderDate: string;
   greeting: string;
 }
@@ -60,39 +77,63 @@ interface BankConnection {
   last_sync_at: string | null;
 }
 
+interface ToastMessage {
+  id: string;
+  title: string;
+  subtitle?: string;
+  variant: 'success' | 'error' | 'info';
+}
+
 const CATEGORY_META: Record<
     CategoryType,
-    { label: string; color: string; bg: string; text: string }
+    {
+      label: string;
+      shortLabel: string;
+      hex: string;
+      badgeBg: string;
+      badgeText: string;
+      badgeBorder: string;
+    }
 > = {
   food: {
     label: 'Alimentação',
-    color: '#D96B43',
-    bg: 'bg-[#FCEEE9]',
-    text: 'text-[#D96B43]',
+    shortLabel: 'Alimentação',
+    hex: '#F97316',
+    badgeBg: 'bg-orange-500/12',
+    badgeText: 'text-orange-400',
+    badgeBorder: 'border-orange-500/20',
   },
   market: {
     label: 'Mercado & Farmácia',
-    color: '#2E6F40',
-    bg: 'bg-[#E8F5EC]',
-    text: 'text-[#2E6F40]',
+    shortLabel: 'Mercado',
+    hex: '#22C55E',
+    badgeBg: 'bg-emerald-500/12',
+    badgeText: 'text-emerald-400',
+    badgeBorder: 'border-emerald-500/20',
   },
   bills: {
     label: 'Contas & Assinaturas',
-    color: '#7C5CFC',
-    bg: 'bg-[#F1EDFF]',
-    text: 'text-[#7C5CFC]',
+    shortLabel: 'Contas',
+    hex: '#A78BFA',
+    badgeBg: 'bg-violet-500/12',
+    badgeText: 'text-violet-400',
+    badgeBorder: 'border-violet-500/20',
   },
   transport: {
     label: 'Transporte',
-    color: '#4A72B2',
-    bg: 'bg-[#EBF1FA]',
-    text: 'text-[#4A72B2]',
+    shortLabel: 'Transporte',
+    hex: '#38BDF8',
+    badgeBg: 'bg-sky-500/12',
+    badgeText: 'text-sky-400',
+    badgeBorder: 'border-sky-500/20',
   },
   other: {
     label: 'Outros & Produtos',
-    color: '#6B7280',
-    bg: 'bg-neutral-100',
-    text: 'text-neutral-600',
+    shortLabel: 'Outros',
+    hex: '#94A3B8',
+    badgeBg: 'bg-slate-400/10',
+    badgeText: 'text-slate-300',
+    badgeBorder: 'border-white/10',
   },
 };
 
@@ -102,6 +143,8 @@ const INITIAL_DATE_INFO: DateInfo = {
   monthLabel: '',
   lastDayLabel: '--/--',
   remainingDays: 1,
+  dayOfMonth: 1,
+  lastDayOfMonth: 30,
   formattedHeaderDate: '',
   greeting: 'Olá',
 };
@@ -121,6 +164,345 @@ function getCurrentTimeBR() {
   }).format(new Date());
 }
 
+/* ============================================================================
+   COMPONENTES DE PRECISÃO FINANCEIRA & MICROINTERAÇÃO
+   ============================================================================ */
+
+function AnimatedNumber({
+                          value,
+                          decimals = 2,
+                          prefix = '',
+                          suffix = '',
+                          className = '',
+                        }: {
+  value: number;
+  decimals?: number;
+  prefix?: string;
+  suffix?: string;
+  className?: string;
+}) {
+  const spring = useSpring(value, { stiffness: 120, damping: 24, mass: 0.8 });
+  const display = useTransform(spring, (latest) => {
+    const safe = Number.isFinite(latest) ? latest : 0;
+    return `${prefix}${safe.toLocaleString('pt-BR', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    })}${suffix}`;
+  });
+
+  useEffect(() => {
+    spring.set(value);
+  }, [value, spring]);
+
+  return <motion.span className={`tabular-nums ${className}`}>{display}</motion.span>;
+}
+
+function SplitCurrencyTicker({
+                               value,
+                               size = 'hero',
+                             }: {
+  value: number;
+  size?: 'hero' | 'bento' | 'card';
+}) {
+  const spring = useSpring(value, { stiffness: 120, damping: 24, mass: 0.8 });
+  const [parts, setParts] = useState(() => {
+    const abs = Math.abs(value);
+    const [intPart, decPart] = abs.toFixed(2).split('.');
+    return {
+      isNeg: value < 0,
+      integer: Number(intPart).toLocaleString('pt-BR'),
+      cents: decPart,
+    };
+  });
+
+  useEffect(() => {
+    spring.set(value);
+  }, [value, spring]);
+
+  useEffect(() => {
+    const unsub = spring.on('change', (latest) => {
+      const safe = Number.isFinite(latest) ? latest : 0;
+      const abs = Math.abs(safe);
+      const [intPart, decPart] = abs.toFixed(2).split('.');
+      setParts({
+        isNeg: safe < -0.004,
+        integer: Number(intPart).toLocaleString('pt-BR'),
+        cents: decPart,
+      });
+    });
+    return () => unsub();
+  }, [spring]);
+
+  if (size === 'hero') {
+    return (
+        <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
+        <span className="self-start pt-2 text-base font-medium text-[#9CA8A0]">
+          {parts.isNeg ? '-R$' : 'R$'}
+        </span>
+          <span className="text-[42px] font-bold leading-none tracking-tight text-[#F5F7F5]">
+          {parts.integer}
+        </span>
+          <span className="text-xl font-semibold text-[#9CA8A0]">,{parts.cents}</span>
+        </div>
+    );
+  }
+
+  if (size === 'card') {
+    return (
+        <div className="flex items-baseline gap-1 font-mono tabular-nums">
+        <span className="self-start pt-1 text-xs font-medium text-[#9CA8A0]">
+          {parts.isNeg ? '-R$' : 'R$'}
+        </span>
+          <span className="text-3xl font-bold leading-none tracking-tight text-[#F5F7F5]">
+          {parts.integer}
+        </span>
+          <span className="text-base font-semibold text-[#9CA8A0]">,{parts.cents}</span>
+        </div>
+    );
+  }
+
+  return (
+      <div className="flex items-baseline gap-1 font-mono tabular-nums">
+      <span className="self-start pt-0.5 text-[11px] font-medium text-[#9CA8A0]">
+        {parts.isNeg ? '-R$' : 'R$'}
+      </span>
+        <span className="text-[22px] font-bold leading-none tracking-tight text-[#F5F7F5]">
+        {parts.integer}
+      </span>
+        <span className="text-xs font-semibold text-[#9CA8A0]">,{parts.cents}</span>
+      </div>
+  );
+}
+
+function DailySparkline({ values }: { values: number[] }) {
+  const width = 76;
+  const height = 26;
+  const max = Math.max(...values, 1);
+  const points = values.map((v, idx) => {
+    const x = values.length === 1 ? width / 2 : (idx / (values.length - 1)) * (width - 8) + 4;
+    const y = height - 4 - (v / max) * (height - 8);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+
+  const pathD = `M ${points.join(' L ')}`;
+  const lastPoint = points[points.length - 1]?.split(',') || ['72', '13'];
+
+  return (
+      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="overflow-visible">
+        <defs>
+          <linearGradient id="sparkGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor="#F97316" stopOpacity="0.25" />
+            <stop offset="100%" stopColor="#F97316" stopOpacity="1" />
+          </linearGradient>
+        </defs>
+        <motion.path
+            d={pathD}
+            fill="none"
+            stroke="url(#sparkGrad)"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            initial={{ pathLength: 0, opacity: 0.3 }}
+            animate={{ pathLength: 1, opacity: 1 }}
+            transition={{ duration: 0.85, ease: 'easeOut' }}
+        />
+        <motion.circle
+            cx={lastPoint[0]}
+            cy={lastPoint[1]}
+            r="2.6"
+            fill="#F97316"
+            initial={{ scale: 0 }}
+            animate={{ scale: 1 }}
+            transition={{ delay: 0.65, ...SPRING_SNAPPY }}
+        />
+      </svg>
+  );
+}
+
+function InvoiceProgressRing({ percent }: { percent: number }) {
+  const size = 28;
+  const strokeWidth = 2.75;
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = Math.min(100, Math.max(0, percent));
+  const offset = circumference - (clamped / 100) * circumference;
+
+  return (
+      <svg width={size} height={size} className="-rotate-90">
+        <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            fill="none"
+            stroke="rgba(255,255,255,0.08)"
+            strokeWidth={strokeWidth}
+        />
+        <motion.circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            fill="none"
+            stroke="#38BDF8"
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            initial={{ strokeDashoffset: circumference }}
+            animate={{ strokeDashoffset: offset }}
+            transition={{ duration: 0.8, ease: 'easeOut' }}
+        />
+      </svg>
+  );
+}
+
+function CategoryBadgeIcon({ category }: { category: CategoryType }) {
+  const meta = CATEGORY_META[category] || CATEGORY_META.other;
+  const iconProps = { className: 'h-[18px] w-[18px]', strokeWidth: 1.5 };
+
+  const icon =
+      category === 'food' ? (
+          <Utensils {...iconProps} />
+      ) : category === 'transport' ? (
+          <Car {...iconProps} />
+      ) : category === 'market' ? (
+          <ShoppingCart {...iconProps} />
+      ) : category === 'bills' ? (
+          <FileText {...iconProps} />
+      ) : (
+          <Receipt {...iconProps} />
+      );
+
+  return (
+      <div
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border ${meta.badgeBg} ${meta.badgeText} ${meta.badgeBorder}`}
+      >
+        {icon}
+      </div>
+  );
+}
+
+function SwipeableTransactionRow({
+                                   tx,
+                                   index,
+                                   onSelect,
+                                   onDelete,
+                                 }: {
+  tx: Transaction;
+  index: number;
+  onSelect: (tx: Transaction) => void;
+  onDelete: (id: string) => void;
+}) {
+  const catMeta = CATEGORY_META[tx.category] || CATEGORY_META.other;
+  const [isSwipedOpen, setIsSwipedOpen] = useState(false);
+
+  return (
+      <motion.div
+          layout
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, x: -40, height: 0 }}
+          transition={{ ...SPRING_SNAPPY, delay: Math.min(index * 0.04, 0.32) }}
+          className="relative overflow-hidden border-b border-white/[0.05] last:border-b-0"
+      >
+        {/* Fundo de exclusão revelado ao deslizar */}
+        <div className="absolute inset-y-1.5 right-1 flex items-center justify-end">
+          <button
+              onClick={() => onDelete(tx.id)}
+              className="flex h-full items-center gap-1.5 rounded-xl bg-rose-500/15 px-3.5 text-xs font-semibold text-rose-400 border border-rose-500/25 transition hover:bg-rose-500/25 active:scale-95"
+              aria-label="Confirmar exclusão"
+          >
+            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+            Excluir
+          </button>
+        </div>
+
+        {/* Camada frontal arrastável */}
+        <motion.div
+            drag="x"
+            dragConstraints={{ left: -88, right: 0 }}
+            dragElastic={0.12}
+            animate={{ x: isSwipedOpen ? -88 : 0 }}
+            transition={SPRING_SNAPPY}
+            onDragEnd={(_e: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
+              if (info.offset.x < -42) {
+                setIsSwipedOpen(true);
+              } else {
+                setIsSwipedOpen(false);
+              }
+            }}
+            onClick={() => {
+              if (isSwipedOpen) {
+                setIsSwipedOpen(false);
+              } else {
+                onSelect(tx);
+              }
+            }}
+            className="relative z-10 flex cursor-pointer items-center justify-between bg-[#131815] py-3.5 pr-1 transition-colors active:bg-[#1A211D]"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <CategoryBadgeIcon category={tx.category} />
+
+            <div className="min-w-0">
+              <p className="truncate text-[13.5px] font-semibold leading-snug text-[#F5F7F5]">
+                {tx.title}
+              </p>
+
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span
+                  className={`rounded-md px-1.5 py-0.5 font-medium ${
+                      tx.kind === 'invoice_payment'
+                          ? 'bg-emerald-500/12 text-emerald-400'
+                          : tx.kind === 'transfer'
+                              ? 'bg-amber-500/12 text-amber-300'
+                              : tx.method === 'Pix'
+                                  ? 'bg-teal-500/12 text-teal-300'
+                                  : 'bg-sky-500/12 text-sky-300'
+                  }`}
+              >
+                {tx.kind === 'invoice_payment'
+                    ? 'Quitação'
+                    : tx.kind === 'transfer'
+                        ? 'Transferência'
+                        : tx.method}
+              </span>
+
+                {tx.kind === 'expense' && (
+                    <span
+                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-medium ${catMeta.badgeBg} ${catMeta.badgeText} ${catMeta.badgeBorder}`}
+                    >
+                  {catMeta.shortLabel}
+                </span>
+                )}
+
+                <span className="font-mono tabular-nums text-[#6E7771]">
+                {tx.date.split('-').slice(1).reverse().join('/')} · {tx.time}
+              </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="ml-2 flex shrink-0 items-center gap-2">
+          <span
+              className={`font-mono text-[13.5px] font-semibold tabular-nums ${
+                  tx.kind === 'expense'
+                      ? 'text-[#F5F7F5]'
+                      : tx.kind === 'invoice_payment'
+                          ? 'text-[#22C55E]'
+                          : 'text-[#9CA8A0]'
+              }`}
+          >
+            {tx.kind === 'expense' ? `-${formatBRL(tx.amount)}` : formatBRL(tx.amount)}
+          </span>
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[#6E7771]" strokeWidth={1.6} />
+          </div>
+        </motion.div>
+      </motion.div>
+  );
+}
+
+/* ============================================================================
+   APLICAÇÃO PRINCIPAL FINAGO
+   ============================================================================ */
+
 export default function FinagoApp() {
   const [activeTab, setActiveTab] = useState<'inicio' | 'resumo' | 'cartoes' | 'perfil'>('inicio');
   const [config, setConfig] = useState<BudgetConfig>(DEFAULT_CONFIG);
@@ -128,8 +510,11 @@ export default function FinagoApp() {
   const [listFilter, setListFilter] = useState<'month' | 'today'>('month');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<CategoryType | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [syncing, setSyncing] = useState(true);
+  const [savingConfig, setSavingConfig] = useState(false);
   const [dateInfo, setDateInfo] = useState<DateInfo>(INITIAL_DATE_INFO);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   // Estados Open Finance (Pluggy)
   const [connectToken, setConnectToken] = useState<string | null>(null);
@@ -142,6 +527,24 @@ export default function FinagoApp() {
   const [method, setMethod] = useState<PaymentMethod>('Cartão');
   const [kind, setKind] = useState<TransactionKind>('expense');
   const [category, setCategory] = useState<CategoryType>('food');
+
+  const toastTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  const pushToast = useCallback(
+      (titleText: string, subtitleText?: string, variant: ToastMessage['variant'] = 'success') => {
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        setToasts((prev) => [...prev.slice(-2), { id, title: titleText, subtitle: subtitleText, variant }]);
+        toastTimers.current[id] = setTimeout(() => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        }, 3800);
+      },
+      []
+  );
+
+  const dismissToast = useCallback((id: string) => {
+    if (toastTimers.current[id]) clearTimeout(toastTimers.current[id]);
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
   const syncFromCloud = useCallback(async () => {
     setSyncing(true);
@@ -214,6 +617,8 @@ export default function FinagoApp() {
       monthLabel,
       lastDayLabel: `${lastDayOfMonth}/${monthStr}`,
       remainingDays,
+      dayOfMonth: day,
+      lastDayOfMonth,
       formattedHeaderDate,
       greeting,
     });
@@ -236,8 +641,30 @@ export default function FinagoApp() {
             ? Math.min(100, Math.max(0, (totalSpent / config.monthlyBudget) * 100))
             : 0;
 
+    // Marcador de ritmo ideal até hoje no calendário
+    const idealPacePercent = Math.min(
+        100,
+        Math.max(4, (dateInfo.dayOfMonth / Math.max(1, dateInfo.lastDayOfMonth)) * 100)
+    );
+    const isOverPace = progressPercent > idealPacePercent + 3;
+
     const todayExpenses = monthExpenses.filter((t) => t.date === dateInfo.todayISO);
     const spentToday = todayExpenses.reduce((acc, t) => acc + t.amount, 0);
+
+    // Série dos últimos 7 dias para o Sparkline
+    const sparklineValues: number[] = [];
+    if (dateInfo.todayISO) {
+      const baseTime = new Date(`${dateInfo.todayISO}T12:00:00Z`).getTime();
+      for (let i = 6; i >= 0; i--) {
+        const dStr = new Date(baseTime - i * 86400000).toISOString().slice(0, 10);
+        const dayTotal = monthExpenses
+            .filter((t) => t.date === dStr)
+            .reduce((sum, t) => sum + t.amount, 0);
+        sparklineValues.push(dayTotal);
+      }
+    } else {
+      sparklineValues.push(0, 0, 0, 0, 0, 0, 0);
+    }
 
     const cardCharges = monthExpenses
         .filter((t) => t.method === 'Cartão')
@@ -247,6 +674,8 @@ export default function FinagoApp() {
         .reduce((acc, t) => acc + t.amount, 0);
 
     const currentInvoice = Math.max(0, config.initialInvoiceAmount + cardCharges - invoicePayments);
+    const invoiceShareOfBudget =
+        config.monthlyBudget > 0 ? Math.min(100, (currentInvoice / config.monthlyBudget) * 100) : 0;
 
     const categoryTotals: Record<CategoryType, number> = {
       food: 0,
@@ -283,9 +712,13 @@ export default function FinagoApp() {
       remainingBudget,
       dailyAllowance,
       progressPercent,
+      idealPacePercent,
+      isOverPace,
       todayExpenses,
       spentToday,
+      sparklineValues,
       currentInvoice,
+      invoiceShareOfBudget,
       categoryBreakdown,
     };
   }, [transactions, config, dateInfo]);
@@ -304,10 +737,10 @@ export default function FinagoApp() {
       if (data.accessToken) {
         setConnectToken(data.accessToken);
       } else {
-        alert(data.error || 'Não foi possível iniciar o Open Finance.');
+        pushToast('Falha ao iniciar Open Finance', data.error || 'Tente novamente.', 'error');
       }
     } catch {
-      alert('Erro ao conectar com o servidor do Open Finance.');
+      pushToast('Servidor indisponível', 'Não foi possível conectar com o Open Finance.', 'error');
     } finally {
       setSyncingBanks(false);
     }
@@ -326,30 +759,38 @@ export default function FinagoApp() {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Erro ao sincronizar banco.');
+        pushToast('Erro na sincronização', data.error || 'Não foi possível atualizar.', 'error');
         return;
       }
       if (data.connections) setConnections(data.connections);
       await syncFromCloud();
 
-      const summary = (data.results || [])
-          .map(
-              (r: { connectorName: string; accountsCount?: number; importedCount: number }) =>
-                  `${r.connectorName}: ${r.accountsCount ?? 0} conta(s), ${r.importedCount} lançamento(s)`
-          )
-          .join('\n');
-      if (summary) alert(`Sincronização concluída:\n${summary}`);
+      const results = (data.results || []) as Array<{
+        connectorName: string;
+        accountsCount?: number;
+        importedCount: number;
+      }>;
+      const totalImported = results.reduce((sum, r) => sum + (r.importedCount || 0), 0);
+      const bankNames = results.map((r) => r.connectorName).join(', ');
+      pushToast(
+          'Open Finance atualizado',
+          bankNames
+              ? `${bankNames} · ${totalImported} lançamento(s) processado(s)`
+              : `${totalImported} lançamento(s) sincronizado(s)`,
+          'success'
+      );
     } finally {
       setSyncingBanks(false);
     }
   }
 
-  async function handleRemoveConnection(itemId: string) {
+  async function handleRemoveConnection(itemId: string, name: string) {
     setConnections((prev) => prev.filter((c) => c.item_id !== itemId));
     await fetch(`/api/open-finance/sync?itemId=${encodeURIComponent(itemId)}`, {
       method: 'DELETE',
       headers: { 'x-api-key': API_TOKEN },
     });
+    pushToast('Conexão removida', `${name} foi desconectado do Finago.`, 'info');
   }
 
   async function handleAddTransaction(e: React.FormEvent) {
@@ -382,29 +823,61 @@ export default function FinagoApp() {
       },
       body: JSON.stringify(newTx),
     });
+
+    pushToast('Lançamento registrado', `${newTx.title} · ${formatBRL(newTx.amount)}`, 'success');
   }
 
-  async function handleDeleteTransaction(id: string) {
-    setTransactions((prev) => prev.filter((t) => t.id !== id));
-    await fetch(`/api/transactions?id=${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: { 'x-api-key': API_TOKEN },
-    });
-  }
+  async function handleUpdateTransactionCategory(tx: Transaction, newCategory: CategoryType) {
+    setTransactions((prev) =>
+        prev.map((item) => (item.id === tx.id ? { ...item, category: newCategory } : item))
+    );
+    setEditingTx(null);
 
-  async function handleSaveConfig(e: React.FormEvent) {
-    e.preventDefault();
-    setSyncing(true);
-    await fetch('/api/config', {
-      method: 'POST',
+    await fetch('/api/transactions', {
+      method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': API_TOKEN,
       },
-      body: JSON.stringify(config),
+      body: JSON.stringify({ id: tx.id, category: newCategory }),
     });
-    setSyncing(false);
-    alert('Configurações salvas na nuvem!');
+
+    pushToast(
+        'Categoria atualizada',
+        `${tx.title} movido para ${CATEGORY_META[newCategory].shortLabel}`,
+        'success'
+    );
+  }
+
+  async function handleDeleteTransaction(id: string) {
+    const removed = transactions.find((t) => t.id === id);
+    setTransactions((prev) => prev.filter((t) => t.id !== id));
+    if (editingTx?.id === id) setEditingTx(null);
+
+    await fetch(`/api/transactions?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { 'x-api-key': API_TOKEN },
+    });
+
+    pushToast('Lançamento excluído', removed?.title, 'info');
+  }
+
+  async function handleSaveConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingConfig(true);
+    try {
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': API_TOKEN,
+        },
+        body: JSON.stringify(config),
+      });
+      pushToast('Limite salvo na nuvem', `Teto mensal de ${formatBRL(config.monthlyBudget, false)}`, 'success');
+    } finally {
+      setSavingConfig(false);
+    }
   }
 
   function handleFileImport(e: React.ChangeEvent<HTMLInputElement>) {
@@ -426,34 +899,12 @@ export default function FinagoApp() {
           },
           body: JSON.stringify(imported),
         });
-        alert(`Finago: ${imported.length} lançamentos importados e salvos na nuvem!`);
+        pushToast('Extrato importado', `${imported.length} lançamentos salvos na nuvem.`, 'success');
       } else {
-        alert('Não foi possível identificar lançamentos neste arquivo CSV/OFX.');
+        pushToast('Arquivo não reconhecido', 'Envie um extrato válido em formato CSV ou OFX.', 'error');
       }
     };
     reader.readAsText(file);
-  }
-
-  function renderCategoryIcon(cat: CategoryType) {
-    const meta = CATEGORY_META[cat] || CATEGORY_META.other;
-    const icon =
-        cat === 'food' ? (
-            <Utensils className="h-5 w-5" />
-        ) : cat === 'transport' ? (
-            <Car className="h-5 w-5" />
-        ) : cat === 'market' ? (
-            <ShoppingCart className="h-5 w-5" />
-        ) : cat === 'bills' ? (
-            <FileText className="h-5 w-5" />
-        ) : (
-            <Receipt className="h-5 w-5" />
-        );
-
-    return (
-        <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${meta.bg} ${meta.text}`}>
-          {icon}
-        </div>
-    );
   }
 
   const displayedList =
@@ -468,467 +919,690 @@ export default function FinagoApp() {
       : [];
 
   return (
-      <div className="mx-auto flex min-h-screen max-w-md flex-col justify-between pb-24">
-        <main className="px-5 pt-8">
-          {/* Cabeçalho Finago */}
-          <header className="mb-5 flex items-center justify-between">
+      <div className="mx-auto flex min-h-screen max-w-md flex-col justify-between bg-[#0B0E0C] pb-32 text-[#F5F7F5]">
+        {/* TOAST FLUTUANTE DE FEEDBACK (ZERO ALERT NATIVO) */}
+        <div className="pointer-events-none fixed left-0 right-0 top-4 z-50 mx-auto flex max-w-md flex-col items-center gap-2 px-5">
+          <AnimatePresence>
+            {toasts.map((toast) => (
+                <motion.div
+                    key={toast.id}
+                    initial={{ opacity: 0, y: -20, scale: 0.94 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -14, scale: 0.94 }}
+                    transition={SPRING_SNAPPY}
+                    onClick={() => dismissToast(toast.id)}
+                    className="pointer-events-auto flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-white/10 bg-[#1A211D]/95 px-4 py-3 shadow-[0_16px_40px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+                >
+                  <div
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                          toast.variant === 'error'
+                              ? 'bg-rose-500/15 text-rose-400'
+                              : toast.variant === 'info'
+                                  ? 'bg-sky-500/15 text-sky-400'
+                                  : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                  >
+                    {toast.variant === 'error' ? (
+                        <AlertCircle className="h-4 w-4" />
+                    ) : (
+                        <Check className="h-4 w-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold text-[#F5F7F5]">{toast.title}</p>
+                    {toast.subtitle && (
+                        <p className="truncate text-[11px] text-[#9CA8A0]">{toast.subtitle}</p>
+                    )}
+                  </div>
+                </motion.div>
+            ))}
+          </AnimatePresence>
+        </div>
+
+        <main className="px-5 pt-7">
+          {/* CABEÇALHO GLOBAL DE ALTO CONTRASTE */}
+          <header className="mb-6 flex items-center justify-between">
             <div>
               <div className="flex items-center gap-2">
-              <span className="rounded-md bg-[#2E6F40]/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#2E6F40]">
-                Finago
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#22C55E]/25 bg-[#22C55E]/10 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-widest text-[#22C55E]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
+                FINAGO
               </span>
-                <p className="text-xs font-medium text-neutral-500">{dateInfo.formattedHeaderDate}</p>
+                <p className="text-xs font-medium text-[#9CA8A0]">{dateInfo.formattedHeaderDate}</p>
               </div>
-              <h1 className="mt-0.5 text-xl font-bold tracking-tight text-[#181A18]">
+              <h1 className="mt-1 text-[22px] font-bold tracking-tight text-[#F5F7F5]">
                 {dateInfo.greeting}, {config.userName}
               </h1>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
+            <div className="flex items-center gap-2.5">
+              <motion.button
+                  whileTap={{ scale: 0.92 }}
+                  transition={SPRING_SNAPPY}
                   onClick={syncFromCloud}
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-neutral-500 shadow-sm"
-                  aria-label="Sincronizar"
+                  className="flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.08] bg-[#131815] text-[#9CA8A0] shadow-sm transition-colors hover:border-white/15 hover:text-[#F5F7F5]"
+                  aria-label="Atualizar dados"
               >
-                <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin text-[#2E6F40]' : ''}`} />
-              </button>
-              <button
+                <RefreshCw
+                    className={`h-4 w-4 ${syncing ? 'animate-spin text-[#22C55E]' : ''}`}
+                    strokeWidth={1.75}
+                />
+              </motion.button>
+
+              <motion.button
+                  whileTap={{ scale: 0.92 }}
+                  transition={SPRING_SNAPPY}
                   onClick={() => setActiveTab('perfil')}
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-[#E5E3DC] text-sm font-semibold text-neutral-700"
+                  className="flex h-10 w-10 items-center justify-center rounded-full border border-[#22C55E]/30 bg-gradient-to-b from-[#1F2A23] to-[#131815] text-sm font-bold text-[#F5F7F5] shadow-inner"
                   aria-label="Perfil"
               >
                 {config.userName.charAt(0).toUpperCase()}
-              </button>
+              </motion.button>
             </div>
           </header>
 
-          {activeTab === 'inicio' && (
-              <>
-                {/* Card Principal Escuro: Visão Geral do Mês */}
-                <section className="mb-4 rounded-3xl bg-[#181A18] p-5 text-white shadow-sm">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs text-neutral-400">
-                      Ainda dá para gastar até {dateInfo.lastDayLabel}
-                    </p>
-                    <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium text-neutral-300">
-                  {connections.length} {connections.length === 1 ? 'banco' : 'bancos'}
-                </span>
-                  </div>
+          <AnimatePresence mode="wait">
+            {/* ====================================================================
+              ABA 1: INÍCIO
+              ==================================================================== */}
+            {activeTab === 'inicio' && (
+                <motion.div
+                    key="tab-inicio"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={SPRING_GENTLE}
+                >
+                  {/* HERO CARD DE ORÇAMENTO */}
+                  <section className="finago-hero-card relative mb-4 overflow-hidden rounded-[26px] p-5">
+                    {syncing && (
+                        <div className="animate-finago-shimmer pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent via-white/[0.03] to-transparent" />
+                    )}
 
-                  <div className="mt-1 flex items-baseline gap-1">
-                    <span className="text-lg font-medium text-neutral-300">R$</span>
-                    <span className="text-4xl font-bold tracking-tight">
-                  {metrics.remainingBudget.toLocaleString('pt-BR', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
-                </span>
-                  </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-[#9CA8A0]">
+                        Disponível até <span className="font-mono text-[#F5F7F5]">{dateInfo.lastDayLabel}</span>
+                      </p>
 
-                  <p className="mt-1.5 text-xs text-neutral-300">
-                    Cerca de{' '}
-                    <strong className="font-semibold text-white">
-                      {formatBRL(metrics.dailyAllowance, false)} por dia
-                    </strong>{' '}
-                    nos próximos {dateInfo.remainingDays} dias
-                  </p>
-
-                  <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-neutral-700">
-                    <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                            metrics.progressPercent >= 90 ? 'bg-[#D96B43]' : 'bg-[#E5E3DC]'
+                      <div className="flex items-center gap-1.5">
+                    <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                            metrics.remainingBudget < 0
+                                ? 'border-rose-500/30 bg-rose-500/12 text-rose-400'
+                                : metrics.isOverPace
+                                    ? 'border-amber-500/30 bg-amber-500/12 text-amber-300'
+                                    : 'border-[#22C55E]/25 bg-[#22C55E]/10 text-[#22C55E]'
                         }`}
-                        style={{ width: `${metrics.progressPercent}%` }}
+                    >
+                      <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                              metrics.remainingBudget < 0
+                                  ? 'bg-rose-400'
+                                  : metrics.isOverPace
+                                      ? 'bg-amber-400'
+                                      : 'bg-[#22C55E]'
+                          }`}
+                      />
+                      {metrics.remainingBudget < 0
+                          ? 'Limite excedido'
+                          : metrics.isOverPace
+                              ? 'Acima do ritmo'
+                              : 'Ritmo saudável'}
+                    </span>
+
+                        <span className="rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] font-medium text-[#9CA8A0]">
+                      {connections.length} {connections.length === 1 ? 'banco' : 'bancos'}
+                    </span>
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5">
+                      <SplitCurrencyTicker value={metrics.remainingBudget} size="hero" />
+                    </div>
+
+                    <p className="mt-2 text-xs text-[#9CA8A0]">
+                      Ritmo sugerido de{' '}
+                      <strong className="font-mono font-semibold text-[#F5F7F5]">
+                        <AnimatedNumber value={metrics.dailyAllowance} decimals={0} prefix="R$ " />
+                        /dia
+                      </strong>{' '}
+                      nos próximos {dateInfo.remainingDays}{' '}
+                      {dateInfo.remainingDays === 1 ? 'dia' : 'dias'}
+                    </p>
+
+                    {/* Barra de Progresso Viva + Marcador de Ritmo Ideal */}
+                    <div className="relative mt-5">
+                      <div className="relative h-2.5 w-full overflow-visible rounded-full bg-white/[0.07]">
+                        <motion.div
+                            className={`relative h-full rounded-full ${
+                                metrics.progressPercent >= 95
+                                    ? 'bg-gradient-to-r from-rose-500 to-rose-400'
+                                    : metrics.isOverPace
+                                        ? 'bg-gradient-to-r from-amber-500 to-amber-300'
+                                        : 'bg-gradient-to-r from-[#16A34A] to-[#22C55E]'
+                            }`}
+                            initial={{ width: '0%' }}
+                            animate={{ width: `${metrics.progressPercent}%` }}
+                            transition={{ duration: 0.85, ease: 'easeOut' }}
+                        >
+                          {/* Ponto luminoso na extremidade */}
+                          <span
+                              className={`absolute -right-1 top-1/2 h-3 w-3 -translate-y-1/2 rounded-full border-2 border-[#131815] ${
+                                  metrics.progressPercent >= 95
+                                      ? 'bg-rose-300 shadow-[0_0_10px_#FB7185]'
+                                      : metrics.isOverPace
+                                          ? 'bg-amber-200 shadow-[0_0_10px_#FCD34D]'
+                                          : 'bg-emerald-200 shadow-[0_0_10px_#22C55E]'
+                              }`}
+                          />
+                        </motion.div>
+
+                        {/* Marcador vertical do ritmo ideal hoje */}
+                        <div
+                            style={{ left: `${metrics.idealPacePercent}%` }}
+                            className="pointer-events-none absolute -top-1.5 h-5 w-[1.5px] -translate-x-1/2 bg-white/45"
+                            title="Ritmo ideal até hoje"
+                        />
+                      </div>
+
+                      <div className="mt-2.5 flex items-center justify-between font-mono text-[11px] text-[#9CA8A0]">
+                    <span>
+                      Gasto:{' '}
+                      <strong className="font-semibold text-[#F5F7F5]">
+                        <AnimatedNumber value={metrics.totalSpent} decimals={2} prefix="R$ " />
+                      </strong>
+                    </span>
+                        <button
+                            onClick={() => setActiveTab('perfil')}
+                            className="inline-flex items-center gap-1 text-[#9CA8A0] transition-colors hover:text-[#22C55E]"
+                        >
+                          Teto: <span className="text-[#F5F7F5]">{formatBRL(config.monthlyBudget, false)}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* BENTO CARDS: GASTO HOJE & FATURA GERAL */}
+                  <section className="mb-6 grid grid-cols-2 gap-3">
+                    <motion.div
+                        whileTap={{ scale: 0.97 }}
+                        transition={SPRING_SNAPPY}
+                        onClick={() => setActiveTab('resumo')}
+                        className="finago-surface-1 group cursor-pointer rounded-[22px] p-4 transition-colors hover:border-white/[0.13]"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-[#9CA8A0]">
+                          <span className="h-2 w-2 rounded-full bg-orange-400 shadow-[0_0_8px_#FB923C]" />
+                          Gasto hoje
+                        </div>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-[#6E7771] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[#F5F7F5]" />
+                      </div>
+
+                      <div className="mt-2">
+                        <SplitCurrencyTicker value={metrics.spentToday} size="bento" />
+                      </div>
+
+                      <div className="mt-2.5 flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-[#22C55E]">Por categoria</span>
+                        <DailySparkline values={metrics.sparklineValues} />
+                      </div>
+                    </motion.div>
+
+                    <motion.div
+                        whileTap={{ scale: 0.97 }}
+                        transition={SPRING_SNAPPY}
+                        onClick={() => setActiveTab('cartoes')}
+                        className="finago-surface-1 group cursor-pointer rounded-[22px] p-4 transition-colors hover:border-white/[0.13]"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-[#9CA8A0]">
+                          <span className="h-2 w-2 rounded-full bg-sky-400 shadow-[0_0_8px_#38BDF8]" />
+                          Fatura geral
+                        </div>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-[#6E7771] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[#F5F7F5]" />
+                      </div>
+
+                      <div className="mt-2">
+                        <SplitCurrencyTicker value={metrics.currentInvoice} size="bento" />
+                      </div>
+
+                      <div className="mt-2.5 flex items-center justify-between">
+                    <span className="font-mono text-[11px] text-[#9CA8A0]">
+                      Vence {config.invoiceDueDate}
+                    </span>
+                        <InvoiceProgressRing percent={metrics.invoiceShareOfBudget} />
+                      </div>
+                    </motion.div>
+                  </section>
+
+                  {/* LISTA DE EXTRATO / TRANSAÇÕES */}
+                  <section>
+                    <div className="mb-3 flex items-center justify-between">
+                      <h2 className="text-[15px] font-bold tracking-tight text-[#F5F7F5]">
+                        {listFilter === 'month' ? `Gastos de ${dateInfo.monthLabel}` : 'Gastos de hoje'}
+                      </h2>
+
+                      {/* Toggle com transição compartilhada layoutId */}
+                      <div className="relative flex items-center rounded-full border border-white/[0.08] bg-[#131815] p-0.5">
+                        {(['month', 'today'] as const).map((mode) => {
+                          const active = listFilter === mode;
+                          return (
+                              <button
+                                  key={mode}
+                                  onClick={() => setListFilter(mode)}
+                                  className={`relative z-10 px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                      active ? 'text-[#0B0E0C]' : 'text-[#9CA8A0] hover:text-[#F5F7F5]'
+                                  }`}
+                              >
+                                {active && (
+                                    <motion.span
+                                        layoutId="homeFilterPill"
+                                        transition={SPRING_SNAPPY}
+                                        className="absolute inset-0 -z-10 rounded-full bg-[#22C55E]"
+                                    />
+                                )}
+                                {mode === 'month' ? 'Mês' : 'Hoje'}
+                              </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="finago-surface-1 rounded-[24px] px-4">
+                      {displayedList.length === 0 ? (
+                          <div className="py-9 text-center">
+                            <p className="text-sm font-medium text-[#9CA8A0]">
+                              {syncing
+                                  ? 'Sincronizando lançamentos...'
+                                  : listFilter === 'today'
+                                      ? 'Nenhum gasto registrado hoje.'
+                                      : 'Nenhum lançamento encontrado neste mês.'}
+                            </p>
+                            <p className="mt-1 text-xs text-[#6E7771]">
+                              Toque no botão + para anotar ou conecte seu banco.
+                            </p>
+                          </div>
+                      ) : (
+                          <AnimatePresence initial={false}>
+                            {displayedList.map((tx, idx) => (
+                                <SwipeableTransactionRow
+                                    key={tx.id}
+                                    tx={tx}
+                                    index={idx}
+                                    onSelect={(item) => setEditingTx(item)}
+                                    onDelete={handleDeleteTransaction}
+                                />
+                            ))}
+                          </AnimatePresence>
+                      )}
+                    </div>
+                  </section>
+                </motion.div>
+            )}
+
+            {/* ====================================================================
+              ABA 2: RESUMO POR CATEGORIAS
+              ==================================================================== */}
+            {activeTab === 'resumo' && (
+                <motion.div
+                    key="tab-resumo"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={SPRING_GENTLE}
+                    className="space-y-4"
+                >
+                  <section className="finago-surface-1 rounded-[24px] p-5">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-base font-bold text-[#F5F7F5]">
+                        Resumo de {dateInfo.monthLabel}
+                      </h2>
+                      <span className="rounded-full border border-[#22C55E]/25 bg-[#22C55E]/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#22C55E]">
+                    <AnimatedNumber value={metrics.progressPercent} decimals={0} suffix="% do teto" />
+                  </span>
+                    </div>
+
+                    <div className="mt-4 grid grid-cols-2 gap-3">
+                      <div className="finago-surface-2 rounded-2xl p-3.5">
+                        <p className="text-[11px] font-medium text-[#9CA8A0]">
+                          Total gasto ({connections.length}{' '}
+                          {connections.length === 1 ? 'banco' : 'bancos'})
+                        </p>
+                        <p className="mt-1 font-mono text-lg font-bold text-[#F5F7F5]">
+                          <AnimatedNumber value={metrics.totalSpent} decimals={2} prefix="R$ " />
+                        </p>
+                      </div>
+
+                      <div className="finago-surface-2 rounded-2xl p-3.5">
+                        <p className="text-[11px] font-medium text-[#9CA8A0]">Ainda disponível</p>
+                        <p
+                            className={`mt-1 font-mono text-lg font-bold ${
+                                metrics.remainingBudget >= 0 ? 'text-[#22C55E]' : 'text-rose-400'
+                            }`}
+                        >
+                          <AnimatedNumber value={metrics.remainingBudget} decimals={2} prefix="R$ " />
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="finago-surface-1 rounded-[24px] p-5">
+                    <div className="mb-1 flex items-center justify-between">
+                      <h3 className="text-base font-bold text-[#F5F7F5]">Onde você gastou mais</h3>
+                      {selectedCategoryFilter && (
+                          <motion.button
+                              whileTap={{ scale: 0.94 }}
+                              onClick={() => setSelectedCategoryFilter(null)}
+                              className="rounded-full border border-[#22C55E]/30 bg-[#22C55E]/10 px-2.5 py-0.5 text-xs font-semibold text-[#22C55E]"
+                          >
+                            Limpar filtro
+                          </motion.button>
+                      )}
+                    </div>
+                    <p className="mb-4 text-xs text-[#9CA8A0]">
+                      Toque em uma categoria para inspecionar cada compra.
+                    </p>
+
+                    <div className="space-y-3">
+                      {metrics.categoryBreakdown.map((item, idx) => {
+                        const isSelected = selectedCategoryFilter === item.category;
+                        return (
+                            <motion.div
+                                key={item.category}
+                                initial={{ opacity: 0, y: 10 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                transition={{ ...SPRING_SNAPPY, delay: idx * 0.04 }}
+                                whileTap={{ scale: 0.98 }}
+                                onClick={() =>
+                                    setSelectedCategoryFilter(isSelected ? null : item.category)
+                                }
+                                className="relative cursor-pointer rounded-2xl border border-white/[0.06] bg-[#1A211D]/60 p-3.5 transition-colors hover:border-white/[0.12]"
+                            >
+                              {isSelected && (
+                                  <motion.div
+                                      layoutId="activeCategoryHighlight"
+                                      transition={SPRING_SNAPPY}
+                                      className="pointer-events-none absolute inset-0 rounded-2xl border border-[#22C55E]/60 bg-[#22C55E]/[0.06]"
+                                  />
+                              )}
+
+                              <div className="relative z-10 flex items-center justify-between">
+                                <div className="flex items-center gap-3">
+                                  <CategoryBadgeIcon category={item.category} />
+                                  <div>
+                                    <p className="text-sm font-semibold text-[#F5F7F5]">{item.label}</p>
+                                    <p className="font-mono text-[11px] text-[#9CA8A0]">
+                                      {item.shareOfSpent.toFixed(0)}% dos seus gastos
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <p className="font-mono text-sm font-bold tabular-nums text-[#F5F7F5]">
+                                  {formatBRL(item.amount)}
+                                </p>
+                              </div>
+
+                              <div className="relative z-10 mt-3 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
+                                <motion.div
+                                    className="h-full rounded-full"
+                                    style={{ backgroundColor: item.hex }}
+                                    initial={{ width: '0%' }}
+                                    animate={{ width: `${Math.min(100, item.shareOfSpent)}%` }}
+                                    transition={{ duration: 0.75, ease: 'easeOut', delay: idx * 0.05 }}
+                                />
+                              </div>
+                            </motion.div>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  <AnimatePresence>
+                    {selectedCategoryFilter && (
+                        <motion.section
+                            initial={{ opacity: 0, y: 12 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: 8 }}
+                            transition={SPRING_SNAPPY}
+                            className="finago-surface-1 rounded-[24px] p-5"
+                        >
+                          <h3 className="mb-3 text-sm font-bold text-[#F5F7F5]">
+                            Lançamentos em {CATEGORY_META[selectedCategoryFilter].label}
+                          </h3>
+
+                          {filteredCategoryTransactions.length === 0 ? (
+                              <p className="text-xs text-[#6E7771]">
+                                Nenhum gasto nesta categoria neste mês.
+                              </p>
+                          ) : (
+                              <div className="divide-y divide-white/[0.05]">
+                                {filteredCategoryTransactions.map((tx) => (
+                                    <div
+                                        key={tx.id}
+                                        onClick={() => setEditingTx(tx)}
+                                        className="flex cursor-pointer items-center justify-between py-2.5 transition-colors hover:bg-white/[0.02]"
+                                    >
+                                      <div className="min-w-0 pr-3">
+                                        <p className="truncate text-xs font-semibold text-[#F5F7F5]">
+                                          {tx.title}
+                                        </p>
+                                        <p className="font-mono text-[11px] text-[#9CA8A0]">
+                                          {tx.method} · {tx.date.split('-').slice(1).reverse().join('/')}
+                                        </p>
+                                      </div>
+                                      <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-[#F5F7F5]">
+                              {formatBRL(tx.amount)}
+                            </span>
+                                    </div>
+                                ))}
+                              </div>
+                          )}
+                        </motion.section>
+                    )}
+                  </AnimatePresence>
+                </motion.div>
+            )}
+
+            {/* ====================================================================
+              ABA 3: BANCOS & CARTÕES
+              ==================================================================== */}
+            {activeTab === 'cartoes' && (
+                <motion.div
+                    key="tab-cartoes"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={SPRING_GENTLE}
+                    className="space-y-4"
+                >
+                  <section className="finago-surface-1 space-y-4 rounded-[24px] p-5">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-base font-bold text-[#F5F7F5]">
+                        Fatura Consolidada dos Cartões
+                      </h2>
+                      <span className="rounded-full border border-sky-400/25 bg-sky-400/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-sky-300">
+                    Vence {config.invoiceDueDate}
+                  </span>
+                    </div>
+
+                    <div className="finago-surface-2 rounded-2xl p-4">
+                      <p className="text-xs font-medium text-[#9CA8A0]">Fatura atual em aberto</p>
+                      <div className="mt-1.5">
+                        <SplitCurrencyTicker value={metrics.currentInvoice} size="card" />
+                      </div>
+                    </div>
+
+                    <motion.button
+                        whileTap={{ scale: 0.97 }}
+                        transition={SPRING_SNAPPY}
+                        onClick={() => {
+                          setKind('invoice_payment');
+                          setTitle('Pagamento de fatura');
+                          setAmountInput(String(metrics.currentInvoice.toFixed(2)));
+                          setIsModalOpen(true);
+                        }}
+                        className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#22C55E] py-3.5 text-sm font-bold text-[#0B0E0C] shadow-[0_8px_24px_-6px_rgba(34,197,94,0.45)] transition hover:bg-[#16A34A]"
+                    >
+                      <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
+                      Registrar quitação da fatura
+                    </motion.button>
+                  </section>
+
+                  <section className="finago-surface-1 space-y-3.5 rounded-[24px] p-5">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-[#22C55E]/25 bg-[#22C55E]/10 text-[#22C55E]">
+                          <Landmark className="h-4 w-4" strokeWidth={1.75} />
+                        </div>
+                        <h3 className="text-base font-bold text-[#F5F7F5]">Meus Bancos Conectados</h3>
+                      </div>
+
+                      {connections.length > 0 && (
+                          <motion.button
+                              whileTap={{ scale: 0.94 }}
+                              onClick={() => handleSyncAllBanks()}
+                              disabled={syncingBanks}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-[#22C55E]/30 bg-[#22C55E]/10 px-3 py-1 text-xs font-semibold text-[#22C55E] disabled:opacity-60"
+                          >
+                            <RefreshCw
+                                className={`h-3.5 w-3.5 ${syncingBanks ? 'animate-spin' : ''}`}
+                                strokeWidth={2}
+                            />
+                            {syncingBanks ? 'Sincronizando...' : 'Atualizar agora'}
+                          </motion.button>
+                      )}
+                    </div>
+
+                    <p className="text-xs leading-relaxed text-[#9CA8A0]">
+                      Conecte suas instituições via Open Finance. O Finago unifica tudo em um único
+                      orçamento e ignora transferências entre suas próprias contas.
+                    </p>
+
+                    {connections.length > 0 && (
+                        <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl border border-white/[0.07] bg-[#1A211D]">
+                          {connections.map((conn) => (
+                              <div
+                                  key={conn.item_id}
+                                  className="flex items-center justify-between px-4 py-3"
+                              >
+                                <div className="flex items-center gap-3">
+                          <span className="relative flex h-2.5 w-2.5">
+                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#22C55E] opacity-50" />
+                            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#22C55E]" />
+                          </span>
+                                  <div>
+                                    <p className="text-xs font-bold text-[#F5F7F5]">
+                                      {conn.connector_name}
+                                    </p>
+                                    <p className="text-[11px] text-[#9CA8A0]">
+                                      Status: {conn.status === 'UPDATED' ? 'Conectado' : conn.status}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <motion.button
+                                    whileTap={{ scale: 0.9 }}
+                                    onClick={() => handleRemoveConnection(conn.item_id, conn.connector_name)}
+                                    className="rounded-lg p-1.5 text-[#6E7771] transition-colors hover:bg-rose-500/10 hover:text-rose-400"
+                                    aria-label="Remover conexão"
+                                >
+                                  <Trash2 className="h-4 w-4" strokeWidth={1.6} />
+                                </motion.button>
+                              </div>
+                          ))}
+                        </div>
+                    )}
+
+                    <motion.button
+                        whileTap={{ scale: 0.97 }}
+                        transition={SPRING_SNAPPY}
+                        onClick={handleOpenPluggyConnect}
+                        disabled={syncingBanks}
+                        className="flex w-full items-center justify-center gap-2 rounded-2xl border border-[#22C55E]/40 bg-[#22C55E]/10 py-3 text-sm font-semibold text-[#22C55E] transition hover:bg-[#22C55E]/15 disabled:opacity-60"
+                    >
+                      <Landmark className="h-4 w-4" strokeWidth={1.75} />
+                      {syncingBanks ? 'Preparando conexão...' : '+ Conectar banco via Open Finance'}
+                    </motion.button>
+                  </section>
+                </motion.div>
+            )}
+
+            {/* ====================================================================
+              ABA 4: PERFIL & LIMITE MENSAL (CONTRASTE TOTAL NOS INPUTS)
+              ==================================================================== */}
+            {activeTab === 'perfil' && (
+                <motion.form
+                    key="tab-perfil"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={SPRING_GENTLE}
+                    onSubmit={handleSaveConfig}
+                    className="finago-surface-1 space-y-4 rounded-[24px] p-5"
+                >
+                  <div>
+                    <h2 className="text-base font-bold text-[#F5F7F5]">
+                      Meu Limite e Configurações
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#9CA8A0]">
+                      Defina o teto consolidado para todos os seus bancos conectados.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#9CA8A0]">Seu nome</label>
+                    <input
+                        type="text"
+                        value={config.userName}
+                        onChange={(e) => setConfig({ ...config, userName: e.target.value })}
+                        placeholder="Como você quer ser chamado"
+                        className="mt-1.5 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-3 text-sm font-medium text-[#F4F6F4] placeholder-[#6E7771] outline-none transition focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20"
                     />
                   </div>
 
-                  <div className="mt-3 flex items-center justify-between text-[11px] text-neutral-400">
-                    <span>Gasto em {dateInfo.monthLabel}: {formatBRL(metrics.totalSpent)}</span>
-                    <button
-                        onClick={() => setActiveTab('perfil')}
-                        className="underline decoration-neutral-600 underline-offset-2 hover:text-white"
-                    >
-                      Limite {formatBRL(config.monthlyBudget, false)}
-                    </button>
-                  </div>
-                </section>
-
-                {/* Dois Cards Secundários */}
-                <section className="mb-6 grid grid-cols-2 gap-3">
-                  <div
-                      onClick={() => setActiveTab('resumo')}
-                      className="cursor-pointer rounded-2xl bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition active:scale-[0.99]"
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-neutral-500">
-                      <span className="h-2 w-2 rounded-full bg-[#D96B43]" />
-                      Gasto hoje
-                    </div>
-                    <p className="mt-1.5 text-xl font-bold text-[#181A18]">
-                      {formatBRL(metrics.spentToday)}
-                    </p>
-                    <p className="mt-0.5 text-xs text-[#2E6F40] font-medium">
-                      Ver por categoria →
+                  <div>
+                    <label className="block text-xs font-semibold text-[#9CA8A0]">
+                      Limite máximo de gastos no mês (R$)
+                    </label>
+                    <input
+                        type="number"
+                        value={config.monthlyBudget}
+                        onChange={(e) =>
+                            setConfig({ ...config, monthlyBudget: Number(e.target.value) || 0 })
+                        }
+                        placeholder="Ex: 3250"
+                        className="mt-1.5 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-3 font-mono text-sm font-semibold tabular-nums text-[#F4F6F4] placeholder-[#6E7771] outline-none transition focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20"
+                    />
+                    <p className="mt-1.5 text-[11px] text-[#6E7771]">
+                      Esse é o teto geral somando todos os seus bancos conectados.
                     </p>
                   </div>
 
-                  <div
-                      onClick={() => setActiveTab('cartoes')}
-                      className="cursor-pointer rounded-2xl bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition active:scale-[0.99]"
+                  <div>
+                    <label className="block text-xs font-semibold text-[#9CA8A0]">
+                      Dia de vencimento da fatura principal
+                    </label>
+                    <input
+                        type="text"
+                        value={config.invoiceDueDate}
+                        onChange={(e) => setConfig({ ...config, invoiceDueDate: e.target.value })}
+                        placeholder="Ex: 5/12"
+                        className="mt-1.5 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-3 font-mono text-sm font-medium text-[#F4F6F4] placeholder-[#6E7771] outline-none transition focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20"
+                    />
+                  </div>
+
+                  <motion.button
+                      whileTap={{ scale: 0.97 }}
+                      transition={SPRING_SNAPPY}
+                      type="submit"
+                      disabled={savingConfig}
+                      className="w-full rounded-2xl bg-[#22C55E] py-3.5 text-sm font-bold text-[#0B0E0C] shadow-[0_8px_24px_-6px_rgba(34,197,94,0.45)] transition hover:bg-[#16A34A] disabled:opacity-60"
                   >
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-neutral-500">
-                      <span className="h-2 w-2 rounded-full bg-[#4A72B2]" />
-                      Fatura geral
-                    </div>
-                    <p className="mt-1.5 text-xl font-bold text-[#181A18]">
-                      {formatBRL(metrics.currentInvoice, false)}
-                    </p>
-                    <p className="mt-0.5 text-xs text-neutral-400">
-                      Vence em {config.invoiceDueDate}
-                    </p>
-                  </div>
-                </section>
-
-                {/* Lista de Lançamentos */}
-                <section>
-                  <div className="mb-3 flex items-center justify-between">
-                    <h2 className="text-base font-bold text-[#181A18]">
-                      {listFilter === 'month' ? `Gastos de ${dateInfo.monthLabel}` : 'Gastos de hoje'}
-                    </h2>
-                    <button
-                        onClick={() => setListFilter(listFilter === 'month' ? 'today' : 'month')}
-                        className="text-xs font-semibold text-[#2E6F40]"
-                    >
-                      {listFilter === 'month' ? 'Filtrar só hoje' : 'Ver mês inteiro'}
-                    </button>
-                  </div>
-
-                  <div className="divide-y divide-neutral-100 rounded-2xl bg-white px-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
-                    {displayedList.length === 0 ? (
-                        <p className="py-6 text-center text-sm text-neutral-400">
-                          {syncing
-                              ? 'Sincronizando com a nuvem...'
-                              : listFilter === 'today'
-                                  ? 'Nenhum gasto registrado hoje.'
-                                  : 'Nenhum lançamento encontrado neste mês.'}
-                        </p>
-                    ) : (
-                        displayedList.map((tx) => {
-                          const catMeta = CATEGORY_META[tx.category] || CATEGORY_META.other;
-                          return (
-                              <div key={tx.id} className="flex items-center justify-between py-3.5">
-                                <div className="flex items-center gap-3 min-w-0">
-                                  {renderCategoryIcon(tx.category)}
-                                  <div className="min-w-0">
-                                    <p className="truncate text-sm font-semibold text-[#181A18]">{tx.title}</p>
-                                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-400">
-                              <span
-                                  className={`rounded px-1.5 py-0.5 font-medium ${
-                                      tx.method === 'Pix'
-                                          ? 'bg-[#E6F4F1] text-[#237A6B]'
-                                          : 'bg-[#EEF2FA] text-[#4A72B2]'
-                                  }`}
-                              >
-                                {tx.kind === 'invoice_payment'
-                                    ? 'Quitação'
-                                    : tx.kind === 'transfer'
-                                        ? 'Transferência'
-                                        : tx.method}
-                              </span>
-                                      {tx.kind === 'expense' && (
-                                          <span className="rounded bg-neutral-100 px-1.5 py-0.5 font-medium text-neutral-600">
-                                  {catMeta.label}
-                                </span>
-                                      )}
-                                      <span>
-                                {tx.date.split('-').slice(1).reverse().join('/')} · {tx.time}
-                              </span>
-                                    </div>
-                                  </div>
-                                </div>
-
-                                <div className="ml-2 flex shrink-0 items-center gap-2.5">
-                          <span
-                              className={`text-sm font-semibold ${
-                                  tx.kind === 'expense' ? 'text-[#181A18]' : 'text-neutral-400'
-                              }`}
-                          >
-                            {tx.kind === 'expense' ? `-${formatBRL(tx.amount)}` : formatBRL(tx.amount)}
-                          </span>
-                                  <button
-                                      onClick={() => handleDeleteTransaction(tx.id)}
-                                      className="text-neutral-300 hover:text-red-500"
-                                      aria-label="Excluir"
-                                  >
-                                    <Trash2 className="h-4 w-4" />
-                                  </button>
-                                </div>
-                              </div>
-                          );
-                        })
-                    )}
-                  </div>
-                </section>
-              </>
-          )}
-
-          {activeTab === 'resumo' && (
-              <div className="space-y-4">
-                {/* Resumo Geral do Mês */}
-                <section className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-base font-bold text-[#181A18]">
-                      Resumo de {dateInfo.monthLabel}
-                    </h2>
-                    <span className="text-xs font-semibold text-[#2E6F40]">
-                  {metrics.progressPercent.toFixed(0)}% do limite
-                </span>
-                  </div>
-
-                  <div className="mt-3 grid grid-cols-2 gap-3 rounded-xl bg-[#F5F4F0] p-3.5">
-                    <div>
-                      <p className="text-[11px] text-neutral-500">Total gasto (3 bancos)</p>
-                      <p className="mt-0.5 text-lg font-bold text-[#181A18]">
-                        {formatBRL(metrics.totalSpent)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] text-neutral-500">Ainda disponível</p>
-                      <p
-                          className={`mt-0.5 text-lg font-bold ${
-                              metrics.remainingBudget >= 0 ? 'text-[#2E6F40]' : 'text-[#D96B43]'
-                          }`}
-                      >
-                        {formatBRL(metrics.remainingBudget)}
-                      </p>
-                    </div>
-                  </div>
-                </section>
-
-                {/* Gastos por Categoria */}
-                <section className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
-                  <div className="mb-1 flex items-center justify-between">
-                    <h3 className="text-base font-bold text-[#181A18]">Onde você gastou mais</h3>
-                    {selectedCategoryFilter && (
-                        <button
-                            onClick={() => setSelectedCategoryFilter(null)}
-                            className="text-xs font-semibold text-[#2E6F40]"
-                        >
-                          Limpar filtro
-                        </button>
-                    )}
-                  </div>
-                  <p className="mb-4 text-xs text-neutral-500">
-                    Toque em uma categoria para ver quais compras entraram nela.
-                  </p>
-
-                  <div className="space-y-4">
-                    {metrics.categoryBreakdown.map((item) => {
-                      const isSelected = selectedCategoryFilter === item.category;
-                      return (
-                          <div
-                              key={item.category}
-                              onClick={() =>
-                                  setSelectedCategoryFilter(isSelected ? null : item.category)
-                              }
-                              className={`cursor-pointer rounded-xl p-2.5 transition ${
-                                  isSelected ? 'bg-[#F5F4F0] ring-1 ring-[#2E6F40]' : 'hover:bg-neutral-50'
-                              }`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <div className="flex items-center gap-2.5">
-                                {renderCategoryIcon(item.category)}
-                                <div>
-                                  <p className="text-sm font-semibold text-[#181A18]">{item.label}</p>
-                                  <p className="text-[11px] text-neutral-400">
-                                    {item.shareOfSpent.toFixed(0)}% dos seus gastos
-                                  </p>
-                                </div>
-                              </div>
-                              <p className="text-sm font-bold text-[#181A18]">
-                                {formatBRL(item.amount)}
-                              </p>
-                            </div>
-
-                            <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-neutral-100">
-                              <div
-                                  className="h-full rounded-full transition-all duration-300"
-                                  style={{
-                                    width: `${Math.min(100, item.shareOfSpent)}%`,
-                                    backgroundColor: item.color,
-                                  }}
-                              />
-                            </div>
-                          </div>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                {/* Lista filtrada quando uma categoria é clicada */}
-                {selectedCategoryFilter && (
-                    <section className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
-                      <h3 className="mb-3 text-sm font-bold text-[#181A18]">
-                        Lançamentos em {CATEGORY_META[selectedCategoryFilter].label}
-                      </h3>
-                      {filteredCategoryTransactions.length === 0 ? (
-                          <p className="text-xs text-neutral-400">
-                            Nenhum gasto nesta categoria neste mês.
-                          </p>
-                      ) : (
-                          <div className="divide-y divide-neutral-100">
-                            {filteredCategoryTransactions.map((tx) => (
-                                <div key={tx.id} className="flex items-center justify-between py-2.5">
-                                  <div>
-                                    <p className="text-xs font-semibold text-[#181A18]">{tx.title}</p>
-                                    <p className="text-[11px] text-neutral-400">
-                                      {tx.method} · {tx.date.split('-').slice(1).reverse().join('/')}
-                                    </p>
-                                  </div>
-                                  <span className="text-xs font-bold text-[#181A18]">
-                          {formatBRL(tx.amount)}
-                        </span>
-                                </div>
-                            ))}
-                          </div>
-                      )}
-                    </section>
-                )}
-              </div>
-          )}
-
-          {activeTab === 'cartoes' && (
-              <div className="space-y-4">
-                <section className="space-y-4 rounded-2xl bg-white p-5">
-                  <h2 className="text-base font-bold">Fatura Consolidada dos Cartões</h2>
-                  <div className="rounded-xl bg-[#181A18] p-4 text-white">
-                    <p className="text-xs text-neutral-400">Fatura atual em aberto</p>
-                    <p className="mt-1 text-2xl font-bold">{formatBRL(metrics.currentInvoice)}</p>
-                    <p className="mt-1 text-xs text-neutral-400">Vencimento: {config.invoiceDueDate}</p>
-                  </div>
-                  <button
-                      onClick={() => {
-                        setKind('invoice_payment');
-                        setTitle('Pagamento de fatura');
-                        setAmountInput(String(metrics.currentInvoice.toFixed(2)));
-                        setIsModalOpen(true);
-                      }}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#2E6F40] py-3 text-sm font-semibold text-white"
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                    Registrar quitação da fatura
-                  </button>
-                </section>
-
-                {/* Seção Open Finance (Seus 3 Bancos) */}
-                <section className="space-y-3 rounded-2xl bg-white p-5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Landmark className="h-4 w-4 text-[#2E6F40]" />
-                      <h3 className="text-base font-bold text-[#181A18]">Meus Bancos Conectados</h3>
-                    </div>
-                    {connections.length > 0 && (
-                        <button
-                            onClick={() => handleSyncAllBanks()}
-                            disabled={syncingBanks}
-                            className="flex items-center gap-1 text-xs font-semibold text-[#2E6F40]"
-                        >
-                          <RefreshCw className={`h-3.5 w-3.5 ${syncingBanks ? 'animate-spin' : ''}`} />
-                          {syncingBanks ? 'Sincronizando...' : 'Atualizar agora'}
-                        </button>
-                    )}
-                  </div>
-
-                  <p className="text-xs text-neutral-500">
-                    Conecte os seus bancos aqui. O Finago junta tudo em um só orçamento e ignora
-                    transferências entre suas próprias contas.
-                  </p>
-
-                  {connections.length > 0 && (
-                      <div className="divide-y divide-neutral-100 rounded-xl bg-[#F5F4F0] px-3">
-                        {connections.map((conn) => (
-                            <div key={conn.item_id} className="flex items-center justify-between py-2.5">
-                              <div>
-                                <p className="text-xs font-semibold text-[#181A18]">
-                                  {conn.connector_name}
-                                </p>
-                                <p className="text-[11px] text-neutral-500">
-                                  Status: {conn.status === 'UPDATED' ? 'Conectado' : conn.status}
-                                </p>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <span className="h-2 w-2 rounded-full bg-[#2E6F40]" />
-                                <button
-                                    onClick={() => handleRemoveConnection(conn.item_id)}
-                                    className="text-neutral-400 hover:text-red-500"
-                                    aria-label="Remover conexão"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                        ))}
-                      </div>
-                  )}
-
-                  <button
-                      onClick={handleOpenPluggyConnect}
-                      disabled={syncingBanks}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#2E6F40] py-2.5 text-sm font-semibold text-[#2E6F40] transition active:scale-[0.99]"
-                  >
-                    <Landmark className="h-4 w-4" />
-                    {syncingBanks ? 'Preparando conexão...' : '+ Conectar banco via Open Finance'}
-                  </button>
-                </section>
-              </div>
-          )}
-
-          {activeTab === 'perfil' && (
-              <form onSubmit={handleSaveConfig} className="space-y-4 rounded-2xl bg-white p-5">
-                <h2 className="text-base font-bold">Meu Limite e Configurações</h2>
-                <div>
-                  <label className="block text-xs font-medium text-neutral-500">Seu nome</label>
-                  <input
-                      type="text"
-                      value={config.userName}
-                      onChange={(e) => setConfig({ ...config, userName: e.target.value })}
-                      className="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-neutral-500">
-                    Limite máximo de gastos no mês (R$)
-                  </label>
-                  <input
-                      type="number"
-                      value={config.monthlyBudget}
-                      onChange={(e) =>
-                          setConfig({ ...config, monthlyBudget: Number(e.target.value) || 0 })
-                      }
-                      className="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-sm"
-                  />
-                  <p className="mt-1 text-[11px] text-neutral-400">
-                    Esse é o teto geral somando todos os seus bancos conectados.
-                  </p>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-neutral-500">
-                    Dia de vencimento da fatura principal
-                  </label>
-                  <input
-                      type="text"
-                      value={config.invoiceDueDate}
-                      onChange={(e) => setConfig({ ...config, invoiceDueDate: e.target.value })}
-                      className="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <button
-                    type="submit"
-                    className="w-full rounded-xl bg-[#2E6F40] py-3 text-sm font-semibold text-white"
-                >
-                  Salvar limite na nuvem
-                </button>
-              </form>
-          )}
+                    {savingConfig ? 'Salvando...' : 'Salvar limite na nuvem'}
+                  </motion.button>
+                </motion.form>
+            )}
+          </AnimatePresence>
         </main>
 
         {/* WIDGET PLUGGY CONNECT */}
@@ -954,168 +1628,325 @@ export default function FinagoApp() {
             />
         )}
 
-        {/* BARRA DE NAVEGAÇÃO INFERIOR */}
-        <nav className="fixed bottom-0 left-0 right-0 mx-auto flex max-w-md items-center justify-around border-t border-neutral-200/80 bg-[#F5F4F0]/95 px-4 pb-5 pt-2.5 backdrop-blur">
-          <button
-              onClick={() => setActiveTab('inicio')}
-              className={`flex flex-col items-center gap-1 text-[11px] font-medium ${
-                  activeTab === 'inicio' ? 'text-[#2E6F40]' : 'text-neutral-400'
-              }`}
-          >
-            <Home className="h-5 w-5" />
-            Início
-          </button>
+        {/* ====================================================================
+          FLOATING GLASSMORPHIC DOCK (BARRA DE NAVEGAÇÃO INFERIOR)
+          ==================================================================== */}
+        <nav className="fixed bottom-4 left-0 right-0 z-30 mx-auto max-w-md px-4">
+          <div className="flex items-center justify-between rounded-full border border-white/[0.09] bg-[#131815]/90 px-3 py-2 shadow-[0_20px_50px_rgba(0,0,0,0.85)] backdrop-blur-xl">
+            {(
+                [
+                  { id: 'inicio', label: 'Início', icon: Home },
+                  { id: 'resumo', label: 'Resumo', icon: BarChart2 },
+                ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                  <button
+                      key={tab.id}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`relative flex flex-1 flex-col items-center gap-0.5 py-1.5 text-[10.5px] font-semibold transition-colors ${
+                          active ? 'text-[#F5F7F5]' : 'text-[#6E7771] hover:text-[#9CA8A0]'
+                      }`}
+                  >
+                    {active && (
+                        <motion.span
+                            layoutId="dockActivePill"
+                            transition={SPRING_SNAPPY}
+                            className="absolute inset-x-2 inset-y-0.5 -z-10 rounded-full bg-white/[0.07]"
+                        />
+                    )}
+                    <Icon
+                        className={`h-[18px] w-[18px] ${active ? 'text-[#22C55E]' : ''}`}
+                        strokeWidth={active ? 2 : 1.65}
+                    />
+                    {tab.label}
+                  </button>
+              );
+            })}
 
-          <button
-              onClick={() => setActiveTab('resumo')}
-              className={`flex flex-col items-center gap-1 text-[11px] font-medium ${
-                  activeTab === 'resumo' ? 'text-[#2E6F40]' : 'text-neutral-400'
-              }`}
-          >
-            <BarChart2 className="h-5 w-5" />
-            Resumo
-          </button>
+            {/* Botão Central + Integrado com Glow e Rotação Suave */}
+            <motion.button
+                whileTap={{ scale: 0.9 }}
+                animate={{ rotate: isModalOpen ? 45 : 0 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => {
+                  setKind('expense');
+                  setTitle('');
+                  setAmountInput('');
+                  setIsModalOpen((prev) => !prev);
+                }}
+                className="mx-1.5 flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#22C55E] text-[#0B0E0C] shadow-[0_0_24px_rgba(34,197,94,0.45)] transition-colors hover:bg-[#16A34A]"
+                aria-label="Anotar lançamento"
+            >
+              <Plus className="h-6 w-6" strokeWidth={2.4} />
+            </motion.button>
 
-          <button
-              onClick={() => {
-                setKind('expense');
-                setTitle('');
-                setAmountInput('');
-                setIsModalOpen(true);
-              }}
-              className="-mt-5 flex h-14 w-14 items-center justify-center rounded-full bg-[#2E6F40] text-white shadow-lg shadow-[#2E6F40]/30 transition active:scale-95"
-              aria-label="Anotar um gasto no Finago"
-          >
-            <Plus className="h-7 w-7" />
-          </button>
-
-          <button
-              onClick={() => setActiveTab('cartoes')}
-              className={`flex flex-col items-center gap-1 text-[11px] font-medium ${
-                  activeTab === 'cartoes' ? 'text-[#2E6F40]' : 'text-neutral-400'
-              }`}
-          >
-            <CreditCard className="h-5 w-5" />
-            Bancos
-          </button>
-
-          <button
-              onClick={() => setActiveTab('perfil')}
-              className={`flex flex-col items-center gap-1 text-[11px] font-medium ${
-                  activeTab === 'perfil' ? 'text-[#2E6F40]' : 'text-neutral-400'
-              }`}
-          >
-            <User className="h-5 w-5" />
-            Perfil
-          </button>
+            {(
+                [
+                  { id: 'cartoes', label: 'Bancos', icon: CreditCard },
+                  { id: 'perfil', label: 'Perfil', icon: User },
+                ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                  <button
+                      key={tab.id}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`relative flex flex-1 flex-col items-center gap-0.5 py-1.5 text-[10.5px] font-semibold transition-colors ${
+                          active ? 'text-[#F5F7F5]' : 'text-[#6E7771] hover:text-[#9CA8A0]'
+                      }`}
+                  >
+                    {active && (
+                        <motion.span
+                            layoutId="dockActivePill"
+                            transition={SPRING_SNAPPY}
+                            className="absolute inset-x-2 inset-y-0.5 -z-10 rounded-full bg-white/[0.07]"
+                        />
+                    )}
+                    <Icon
+                        className={`h-[18px] w-[18px] ${active ? 'text-[#22C55E]' : ''}`}
+                        strokeWidth={active ? 2 : 1.65}
+                    />
+                    {tab.label}
+                  </button>
+              );
+            })}
+          </div>
         </nav>
 
-        {/* MODAL: ANOTAR GASTO / IMPORTAR EXTRATO */}
-        {isModalOpen && (
-            <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 sm:items-center">
-              <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-xl">
-                <div className="mb-4 flex items-center justify-between">
-                  <h3 className="text-base font-bold text-[#181A18]">Anotar lançamento</h3>
-                  <button
-                      onClick={() => setIsModalOpen(false)}
-                      className="rounded-full p-1 text-neutral-400 hover:bg-neutral-100"
-                  >
-                    <X className="h-5 w-5" />
-                  </button>
-                </div>
+        {/* ====================================================================
+          BOTTOM SHEET ORGÂNICO: ANOTAR LANÇAMENTO / IMPORTAR EXTRATO
+          ==================================================================== */}
+        <AnimatePresence>
+          {isModalOpen && (
+              <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2 }}
+                  onClick={() => setIsModalOpen(false)}
+                  className="fixed inset-0 z-40 flex items-end justify-center bg-black/70 backdrop-blur-md"
+              >
+                <motion.div
+                    initial={{ y: '100%' }}
+                    animate={{ y: 0 }}
+                    exit={{ y: '100%' }}
+                    transition={SPRING_SNAPPY}
+                    drag="y"
+                    dragConstraints={{ top: 0, bottom: 0 }}
+                    dragElastic={{ top: 0.05, bottom: 0.45 }}
+                    onDragEnd={(_e, info) => {
+                      if (info.offset.y > 110 || info.velocity.y > 500) {
+                        setIsModalOpen(false);
+                      }
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full max-w-md rounded-t-[28px] border-t border-white/[0.12] bg-[#131815] px-5 pb-8 pt-3 shadow-[0_-20px_60px_rgba(0,0,0,0.85)]"
+                >
+                  {/* Alça de arraste (Drag Handle) */}
+                  <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20" />
 
-                <form onSubmit={handleAddTransaction} className="space-y-3.5">
-                  <div>
-                    <label className="text-xs font-medium text-neutral-500">Tipo de registro</label>
-                    <select
-                        value={kind}
-                        onChange={(e) => setKind(e.target.value as TransactionKind)}
-                        className="mt-1 w-full rounded-xl border border-neutral-200 bg-white px-3 py-2.5 text-sm"
-                    >
-                      <option value="expense">Gasto (desconta do limite mensal)</option>
-                      <option value="invoice_payment">Quitação de fatura (não duplica gasto)</option>
-                      <option value="transfer">Transferência entre minhas contas</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-medium text-neutral-500">Descrição</label>
-                    <input
-                        type="text"
-                        placeholder="Ex: iFood, Conta de Luz, Mercado..."
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                        className="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2.5 text-sm"
-                        required
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="mb-4 flex items-center justify-between">
                     <div>
-                      <label className="text-xs font-medium text-neutral-500">Valor (R$)</label>
+                      <h3 className="text-base font-bold text-[#F5F7F5]">Anotar lançamento</h3>
+                      <p className="text-[11px] text-[#9CA8A0]">
+                        Desconta automaticamente do seu limite mensal
+                      </p>
+                    </div>
+                    <button
+                        onClick={() => setIsModalOpen(false)}
+                        className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.08] bg-[#1A211D] text-[#9CA8A0] hover:text-[#F5F7F5]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleAddTransaction} className="space-y-3.5">
+                    <div>
+                      <label className="text-xs font-semibold text-[#9CA8A0]">Tipo de registro</label>
+                      <select
+                          value={kind}
+                          onChange={(e) => setKind(e.target.value as TransactionKind)}
+                          className="mt-1 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-2.5 text-sm font-medium text-[#F4F6F4] outline-none focus:border-[#22C55E]"
+                      >
+                        <option value="expense">Gasto (desconta do limite mensal)</option>
+                        <option value="invoice_payment">Quitação de fatura (não duplica gasto)</option>
+                        <option value="transfer">Transferência entre minhas contas</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-semibold text-[#9CA8A0]">Descrição</label>
                       <input
                           type="text"
-                          inputMode="decimal"
-                          placeholder="0,00"
-                          value={amountInput}
-                          onChange={(e) => setAmountInput(e.target.value)}
-                          className="mt-1 w-full rounded-xl border border-neutral-200 px-3 py-2.5 text-sm"
+                          placeholder="Ex: iFood, Conta de Luz, Mercado..."
+                          value={title}
+                          onChange={(e) => setTitle(e.target.value)}
+                          className="mt-1 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-2.5 text-sm font-medium text-[#F4F6F4] placeholder-[#6E7771] outline-none focus:border-[#22C55E]"
                           required
                       />
                     </div>
 
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-xs font-semibold text-[#9CA8A0]">Valor (R$)</label>
+                        <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="0,00"
+                            value={amountInput}
+                            onChange={(e) => setAmountInput(e.target.value)}
+                            className="mt-1 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-2.5 font-mono text-sm font-semibold text-[#F4F6F4] placeholder-[#6E7771] outline-none focus:border-[#22C55E]"
+                            required
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-semibold text-[#9CA8A0]">Meio</label>
+                        <select
+                            value={method}
+                            onChange={(e) => setMethod(e.target.value as PaymentMethod)}
+                            className="mt-1 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-2.5 text-sm font-medium text-[#F4F6F4] outline-none focus:border-[#22C55E]"
+                        >
+                          <option value="Cartão">Cartão</option>
+                          <option value="Pix">Pix</option>
+                          <option value="Débito">Débito</option>
+                        </select>
+                      </div>
+                    </div>
+
                     <div>
-                      <label className="text-xs font-medium text-neutral-500">Meio</label>
+                      <label className="text-xs font-semibold text-[#9CA8A0]">Categoria</label>
                       <select
-                          value={method}
-                          onChange={(e) => setMethod(e.target.value as PaymentMethod)}
-                          className="mt-1 w-full rounded-xl border border-neutral-200 bg-white px-3 py-2.5 text-sm"
+                          value={category}
+                          onChange={(e) => setCategory(e.target.value as CategoryType)}
+                          className="mt-1 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-2.5 text-sm font-medium text-[#F4F6F4] outline-none focus:border-[#22C55E]"
                       >
-                        <option value="Cartão">Cartão</option>
-                        <option value="Pix">Pix</option>
-                        <option value="Débito">Débito</option>
+                        <option value="food">Alimentação</option>
+                        <option value="market">Mercado & Farmácia</option>
+                        <option value="bills">Contas & Assinaturas</option>
+                        <option value="transport">Transporte</option>
+                        <option value="other">Outros & Produtos</option>
                       </select>
                     </div>
-                  </div>
 
-                  <div>
-                    <label className="text-xs font-medium text-neutral-500">Categoria</label>
-                    <select
-                        value={category}
-                        onChange={(e) => setCategory(e.target.value as CategoryType)}
-                        className="mt-1 w-full rounded-xl border border-neutral-200 bg-white px-3 py-2.5 text-sm"
+                    <motion.button
+                        whileTap={{ scale: 0.97 }}
+                        transition={SPRING_SNAPPY}
+                        type="submit"
+                        className="w-full rounded-2xl bg-[#22C55E] py-3.5 text-sm font-bold text-[#0B0E0C] shadow-[0_8px_24px_-6px_rgba(34,197,94,0.45)] transition hover:bg-[#16A34A]"
                     >
-                      <option value="food">Alimentação</option>
-                      <option value="market">Mercado & Farmácia</option>
-                      <option value="bills">Contas & Assinaturas</option>
-                      <option value="transport">Transporte</option>
-                      <option value="other">Outros & Produtos</option>
-                    </select>
+                      Salvar no Finago
+                    </motion.button>
+                  </form>
+
+                  <div className="mt-4 border-t border-white/[0.07] pt-3.5">
+                    <label className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-white/15 bg-[#1A211D]/60 py-2.5 text-xs font-medium text-[#9CA8A0] transition hover:border-[#22C55E]/40 hover:text-[#F5F7F5]">
+                      <Upload className="h-4 w-4 text-[#22C55E]" strokeWidth={1.75} />
+                      Importar extrato CSV ou OFX do banco
+                      <input
+                          type="file"
+                          accept=".csv,.ofx"
+                          onChange={handleFileImport}
+                          className="hidden"
+                      />
+                    </label>
+                  </div>
+                </motion.div>
+              </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* ====================================================================
+          BOTTOM SHEET CONTEXTUAL: RECLASSIFICAR CATEGORIA OU EXCLUIR TRANSAÇÃO
+          ==================================================================== */}
+        <AnimatePresence>
+          {editingTx && (
+              <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={() => setEditingTx(null)}
+                  className="fixed inset-0 z-40 flex items-end justify-center bg-black/70 backdrop-blur-md"
+              >
+                <motion.div
+                    initial={{ y: '100%' }}
+                    animate={{ y: 0 }}
+                    exit={{ y: '100%' }}
+                    transition={SPRING_SNAPPY}
+                    drag="y"
+                    dragConstraints={{ top: 0, bottom: 0 }}
+                    dragElastic={{ top: 0.05, bottom: 0.45 }}
+                    onDragEnd={(_e, info) => {
+                      if (info.offset.y > 100 || info.velocity.y > 500) {
+                        setEditingTx(null);
+                      }
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full max-w-md rounded-t-[28px] border-t border-white/[0.12] bg-[#131815] px-5 pb-8 pt-3 shadow-[0_-20px_60px_rgba(0,0,0,0.85)]"
+                >
+                  <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20" />
+
+                  <div className="mb-4 flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-base font-bold text-[#F5F7F5]">{editingTx.title}</p>
+                      <p className="mt-0.5 font-mono text-xs text-[#9CA8A0]">
+                        {formatBRL(editingTx.amount)} · {editingTx.method} ·{' '}
+                        {editingTx.date.split('-').reverse().join('/')}
+                      </p>
+                    </div>
+                    <button
+                        onClick={() => setEditingTx(null)}
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/[0.08] bg-[#1A211D] text-[#9CA8A0]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
                   </div>
 
-                  <button
-                      type="submit"
-                      className="w-full rounded-xl bg-[#2E6F40] py-3 text-sm font-semibold text-white transition active:scale-[0.99]"
-                  >
-                    Salvar no Finago
-                  </button>
-                </form>
+                  <p className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-[#9CA8A0]">
+                    <Sparkles className="h-3.5 w-3.5 text-[#22C55E]" />
+                    Mover para categoria
+                  </p>
 
-                <div className="mt-4 border-t border-neutral-100 pt-3">
-                  <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-neutral-300 py-2.5 text-xs font-medium text-neutral-600 hover:bg-neutral-50">
-                    <Upload className="h-4 w-4" />
-                    Importar extrato CSV ou OFX do banco
-                    <input
-                        type="file"
-                        accept=".csv,.ofx"
-                        onChange={handleFileImport}
-                        className="hidden"
-                    />
-                  </label>
-                </div>
-              </div>
-            </div>
-        )}
+                  <div className="grid grid-cols-2 gap-2">
+                    {(Object.keys(CATEGORY_META) as CategoryType[]).map((catKey) => {
+                      const meta = CATEGORY_META[catKey];
+                      const active = editingTx.category === catKey;
+                      return (
+                          <motion.button
+                              key={catKey}
+                              whileTap={{ scale: 0.96 }}
+                              onClick={() => handleUpdateTransactionCategory(editingTx, catKey)}
+                              className={`flex items-center gap-2.5 rounded-2xl border p-2.5 text-left transition ${
+                                  active
+                                      ? 'border-[#22C55E]/60 bg-[#22C55E]/12 text-[#F5F7F5]'
+                                      : 'border-white/[0.07] bg-[#1A211D] text-[#9CA8A0] hover:border-white/15 hover:text-[#F5F7F5]'
+                              }`}
+                          >
+                      <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: meta.hex }}
+                      />
+                            <span className="truncate text-xs font-semibold">{meta.label}</span>
+                          </motion.button>
+                      );
+                    })}
+                  </div>
+
+                  <motion.button
+                      whileTap={{ scale: 0.97 }}
+                      onClick={() => handleDeleteTransaction(editingTx.id)}
+                      className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl border border-rose-500/25 bg-rose-500/10 py-3 text-xs font-bold text-rose-400 transition hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                    Excluir este lançamento
+                  </motion.button>
+                </motion.div>
+              </motion.div>
+          )}
+        </AnimatePresence>
       </div>
   );
 }

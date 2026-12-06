@@ -4,11 +4,11 @@ export default function manifest(): MetadataRoute.Manifest {
     return {
         name: 'Finago',
         short_name: 'Finago',
-        description: 'Finago — Controle simples de orçamento mensal e gastos diários',
+        description: 'Finago — Controle consolidado de orçamento mensal e gastos diários',
         start_url: '/',
         display: 'standalone',
-        background_color: '#F5F4F0',
-        theme_color: '#181A18',
+        background_color: '#0B0E0C',
+        theme_color: '#0B0E0C',
         icons: [
             {
                 src: '/icon-192.png',

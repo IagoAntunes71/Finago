@@ -1,26 +1,76 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: dark;
+  --bg-base: #0b0e0c;
+  --surface-1: #131815;
+  --surface-2: #1a211d;
+  --surface-3: #222b26;
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --text-primary: #f4f6f4;
+  --text-secondary: #9ba59e;
+  --text-muted: #66716a;
+  --accent-emerald: #22c55e;
+  --accent-emerald-deep: #16a34a;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-background: var(--bg-base);
+  --color-foreground: var(--text-primary);
+  --font-sans: var(--font-jakarta), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+* {
+  -webkit-tap-highlight-color: transparent;
 }
 
+html,
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: #0b0e0c;
+  color: #f4f6f4;
+  min-height: 100dvh;
+  overflow-x: hidden;
+}
+
+input,
+select,
+textarea {
+  color: #f4f6f4;
+  -webkit-text-fill-color: #f4f6f4;
+  caret-color: #22c55e;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #5b665f;
+  -webkit-text-fill-color: #5b665f;
+  opacity: 1;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #f4f6f4;
+  -webkit-box-shadow: 0 0 0px 1000px #0f1311 inset;
+  transition: background-color 5000s ease-in-out 0s;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-card {
+  background: #131815;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.06),
+          0 14px 34px -14px rgba(0, 0, 0, 0.65);
+}
+
+.surface-elevated {
+  background: #1a211d;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
