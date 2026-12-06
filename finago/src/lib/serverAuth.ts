@@ -10,9 +10,13 @@ const LEGACY_OWNER_EMAIL = (
 
 let adminVerified: boolean | null = null;
 
+function cleanEnv(val?: string): string {
+    return (val || '').trim().replace(/^["']|["']$/g, '');
+}
+
 function createUserScopedClient(token: string): SupabaseClient | null {
-    const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
-    const anonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+    const supabaseUrl = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL);
+    const anonKey = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
     if (!supabaseUrl || !anonKey || !token) return null;
 
     return createClient(supabaseUrl, anonKey, {
@@ -31,8 +35,8 @@ function createUserScopedClient(token: string): SupabaseClient | null {
 async function isAdminClientHealthy(): Promise<boolean> {
     if (adminVerified !== null) return adminVerified;
 
-    const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
-    const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    const supabaseUrl = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL);
+    const serviceRoleKey = cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY);
 
     if (!supabaseUrl || !serviceRoleKey || typeof supabaseAdmin?.from !== 'function') {
         adminVerified = false;
@@ -45,10 +49,7 @@ async function isAdminClientHealthy(): Promise<boolean> {
             .select('user_id')
             .limit(1);
 
-        if (
-            error &&
-            /invalid api key|jwt|unauthorized|apikey/i.test(error.message || '')
-        ) {
+        if (error) {
             adminVerified = false;
             return false;
         }
