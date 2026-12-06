@@ -41,9 +41,18 @@ function inferCategory(title: string): CategoryType {
     'pague menos', 'panvel', 'petz', 'cobasi', 'mercadinho', 'armazem',
   ];
 
+  const billsKeywords = [
+    'energia', 'enel', 'coelba', 'cemig', 'light', 'agua', 'sabesp', 'embasa',
+    'internet', 'vivo', 'claro', 'tim', 'oi ', 'aluguel', 'condominio', 'iptu',
+    'netflix', 'spotify', 'youtube', 'amazon prime', 'disney', 'icloud',
+    'apple.com/bill', 'google', 'academia', 'smart fit', 'bluefit', 'seguro',
+    'plano de saude', 'unimed', 'amil', 'faculdade', 'escola', 'boleto',
+  ];
+
   if (foodKeywords.some((kw) => normalized.includes(kw))) return 'food';
   if (transportKeywords.some((kw) => normalized.includes(kw))) return 'transport';
   if (marketKeywords.some((kw) => normalized.includes(kw))) return 'market';
+  if (billsKeywords.some((kw) => normalized.includes(kw))) return 'bills';
   return 'other';
 }
 
