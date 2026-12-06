@@ -44,6 +44,8 @@ export interface BankInvoiceSummary {
     rawBillsCount?: number;
     rawTxCount?: number;
     isManualOpenValue?: boolean;
+    isClosedBillPaid?: boolean;
+    paidAmount?: number;
     isQuitacaoCard?: boolean;
     cardTransactions: Transaction[];
 }
@@ -133,14 +135,13 @@ export function extractRuleKeyword(title?: string | null): string {
     let cleaned = normalizeForMatch(title);
     if (!cleaned) return '';
 
-    // Remove prefixos comuns de adquirentes e extratos bancários
     cleaned = cleaned
         .replace(
             /^(compra\s+no\s+(debito|credito)\s*\|\s*|pix\s+(enviado|recebido)\s+(para|de)\s+|pagamento\s+(de\s+)?|pag\*\s*|pg\s*\*\s*|zp\s*\*\s*|mp\s*\*\s*|mercpago\s*\*\s*|ifd\s*\*\s*|dl\s*\*\s*|ebn\s*\*\s*)/i,
             ''
         )
-        .replace(/(?<![\d/])\d{1,2}\/\d{1,2}(?![\d/])/g, ' ') // Remove parcelas 4/10
-        .replace(/\b[a-z]{0,3}\d{4,}\b/g, ' ') // Remove códigos como Pe06477
+        .replace(/(?<![\d/])\d{1,2}\/\d{1,2}(?![\d/])/g, ' ')
+        .replace(/\b[a-z]{0,3}\d{4,}\b/g, ' ')
         .replace(/[^a-z0-9\s.*-]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -158,7 +159,6 @@ export function matchUserCategoryRule(
     const normTitle = normalizeForMatch(title);
     if (!normTitle) return null;
 
-    // Prioriza palavras-chave mais específicas (mais longas)
     const sorted = [...rules].sort(
         (a, b) => normalizeForMatch(b.keyword).length - normalizeForMatch(a.keyword).length
     );
@@ -375,9 +375,7 @@ export function detectRecurringSubscriptions(
         const avgAmount = amounts.reduce((s, v) => s + v, 0) / amounts.length;
         const maxDeviation = Math.max(...amounts.map((v) => Math.abs(v - avgAmount)));
 
-        // Consistente se a variação entre meses for <= 25% ou <= R$ 15
-        const isConsistentAmount =
-            maxDeviation <= Math.max(15, avgAmount * 0.25);
+        const isConsistentAmount = maxDeviation <= Math.max(15, avgAmount * 0.25);
 
         const isKnownService = KNOWN_SUBSCRIPTION_KEYWORDS.some((kw) =>
             normalizeForMatch(latest.title).includes(kw)
@@ -389,7 +387,10 @@ export function detectRecurringSubscriptions(
 
         const isConfirmedMultiMonth = distinctMonths.size >= 2 && isConsistentAmount;
 
-        if (isConfirmedMultiMonth || (chargedThisMonth && (isKnownService || latest.category === 'bills'))) {
+        if (
+            isConfirmedMultiMonth ||
+            (chargedThisMonth && (isKnownService || latest.category === 'bills'))
+        ) {
             const currentMonthTx = currentMonthPrefix
                 ? sorted.find((t) => t.date.startsWith(currentMonthPrefix))
                 : undefined;
@@ -466,6 +467,11 @@ export function computeFinanceMetrics(
             .slice(0, 10)
         : '';
 
+    const quitacaoTransactions = monthTransactions.filter(
+        (t) => t.kind === 'invoice_payment'
+    );
+    const totalQuitacao = quitacaoTransactions.reduce((sum, t) => sum + t.amount, 0);
+
     const bankInvoices: BankInvoiceSummary[] = [];
     let colorIdx = 0;
 
@@ -497,12 +503,34 @@ export function computeFinanceMetrics(
                     return false;
                 });
 
+                // Quitações registradas para este cartão neste mês
+                const cardQuitacoes = quitacaoTransactions.filter((t) => {
+                    const txBank = normalizeBankDisplayName(t.bankName);
+                    if (txBank && txBank.toLowerCase() === cardBankName.toLowerCase()) {
+                        return true;
+                    }
+                    if (cards.length === 1 && t.itemId === conn.item_id) {
+                        return true;
+                    }
+                    return normalizeForMatch(t.title).includes(normalizeForMatch(cardBankName));
+                });
+                const paidForThisCard = Number(
+                    cardQuitacoes.reduce((sum, t) => sum + t.amount, 0).toFixed(2)
+                );
+
                 const computedCycleCharges = cardTxs.reduce((sum, t) => sum + t.amount, 0);
 
                 const officialMonthBill =
                     card.openBillAmount != null && Number(card.openBillAmount) > 0
                         ? Number(card.openBillAmount)
                         : null;
+
+                const nextOfficialBill =
+                    card.nextOpenBillAmount != null && Number(card.nextOpenBillAmount) > 0
+                        ? Number(card.nextOpenBillAmount)
+                        : null;
+
+                const nextCycleCharges = Math.max(0, Number(card.nextCycleAmount ?? 0));
 
                 const openCycleMonthAmount = Math.max(
                     0,
@@ -517,13 +545,43 @@ export function computeFinanceMetrics(
 
                 let invoiceAmount = 0;
                 let isManualOpenValue = false;
+                let isClosedBillPaid = false;
+                let resolvedDueDate = card.dueDate || 'Em aberto';
 
                 if (officialMonthBill !== null) {
-                    invoiceAmount = officialMonthBill;
+                    const remainingClosedBill = Math.max(
+                        0,
+                        Number((officialMonthBill - paidForThisCard).toFixed(2))
+                    );
+
+                    if (paidForThisCard > 0 && remainingClosedBill === 0) {
+                        // Fatura fechada quitada: vira automaticamente para a nova fatura em aberto
+                        isClosedBillPaid = true;
+                        resolvedDueDate = card.nextDueDate || 'Em aberto';
+
+                        if (nextOfficialBill !== null) {
+                            invoiceAmount = nextOfficialBill;
+                        } else if (nextCycleCharges > 0) {
+                            invoiceAmount = nextCycleCharges;
+                        } else if (manualAmount !== null) {
+                            invoiceAmount = manualAmount;
+                            isManualOpenValue = true;
+                        } else {
+                            invoiceAmount = 0;
+                        }
+                    } else {
+                        invoiceAmount = remainingClosedBill;
+                    }
                 } else if (openCycleMonthAmount > 0) {
-                    invoiceAmount = openCycleMonthAmount;
+                    invoiceAmount = Math.max(
+                        0,
+                        Number((openCycleMonthAmount - paidForThisCard).toFixed(2))
+                    );
                 } else if (manualAmount !== null) {
-                    invoiceAmount = manualAmount;
+                    invoiceAmount = Math.max(
+                        0,
+                        Number((manualAmount - paidForThisCard).toFixed(2))
+                    );
                     isManualOpenValue = true;
                 }
 
@@ -539,11 +597,13 @@ export function computeFinanceMetrics(
                         card.creditLimit != null && card.creditLimit > 0 ? Number(card.creditLimit) : null,
                     availableLimit:
                         card.availableCreditLimit != null ? Number(card.availableCreditLimit) : null,
-                    dueDate: card.dueDate || 'Em aberto',
+                    dueDate: resolvedDueDate,
                     closeDate: card.closeDate || null,
                     rawBillsCount: card.rawBillsCount,
                     rawTxCount: card.rawTxCount,
                     isManualOpenValue,
+                    isClosedBillPaid,
+                    paidAmount: paidForThisCard,
                     cardTransactions: cardTxs,
                 });
             }
@@ -559,7 +619,14 @@ export function computeFinanceMetrics(
                     t.kind === 'expense' &&
                     isCreditMethod(t.method)
             );
+            const connQuitacoes = quitacaoTransactions.filter(
+                (t) =>
+                    t.itemId === conn.item_id ||
+                    normalizeBankDisplayName(t.bankName) === displayConnName ||
+                    normalizeForMatch(t.title).includes(normalizeForMatch(displayConnName))
+            );
             const charges = connTxs.reduce((sum, t) => sum + t.amount, 0);
+            const paidForConn = connQuitacoes.reduce((sum, t) => sum + t.amount, 0);
 
             bankInvoices.push({
                 cardKey: conn.item_id,
@@ -568,21 +635,18 @@ export function computeFinanceMetrics(
                 bankName: displayConnName,
                 viaAggregator: null,
                 color,
-                invoiceAmount: charges,
+                invoiceAmount: Math.max(0, Number((charges - paidForConn).toFixed(2))),
                 creditLimit: null,
                 availableLimit: null,
                 dueDate: config.invoiceDueDate,
                 closeDate: null,
+                paidAmount: paidForConn,
                 cardTransactions: connTxs,
             });
         }
     }
 
-    const quitacaoTransactions = monthTransactions.filter(
-        (t) => t.kind === 'invoice_payment'
-    );
-    const totalQuitacao = quitacaoTransactions.reduce((sum, t) => sum + t.amount, 0);
-
+    // Card "Quitação": apenas informativo abaixo, NÃO entra na contagem do total consolidado
     if (quitacaoTransactions.length > 0 || totalQuitacao > 0) {
         bankInvoices.push({
             cardKey: 'quitacao-faturas',
@@ -607,7 +671,7 @@ export function computeFinanceMetrics(
     const cardCharges = monthExpenses
         .filter((t) => isCreditMethod(t.method))
         .reduce((acc, t) => acc + t.amount, 0);
-    const fallbackInvoice = Math.max(0, config.initialInvoiceAmount + cardCharges);
+    const fallbackInvoice = Math.max(0, config.initialInvoiceAmount + cardCharges - totalQuitacao);
 
     const currentInvoice = bankCardsOnly.length > 0 ? totalCardsGross : fallbackInvoice;
 

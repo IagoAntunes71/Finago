@@ -140,11 +140,9 @@ function inferCategory(
     userRules: Array<{ keyword: string; category: CategoryType }>,
     creditCardMetadata?: PluggyRawTransaction['creditCardMetadata']
 ): CategoryType {
-  // 1. Regras aprendidas do próprio usuário têm prioridade máxima
   const matchedRule = matchUserCategoryRule(title, userRules);
   if (matchedRule) return matchedRule;
 
-  // 2. Identificação automática de compras parceladas (ex: 4/10)
   if (
       hasInstallmentPattern(title) ||
       (creditCardMetadata?.totalInstallments && Number(creditCardMetadata.totalInstallments) > 1)
@@ -301,40 +299,37 @@ async function fetchCurrentCycleBill(
   openBillAmount: number | null;
   openBillId: string | null;
   openBillDueDate: string | null;
+  nextOpenBillAmount: number | null;
+  nextOpenBillId: string | null;
+  nextOpenBillDueDate: string | null;
   pastBillIds: string[];
   latestPastDueISO: string | null;
   billsCount: number;
 }> {
+  const empty = {
+    openBillAmount: null,
+    openBillId: null,
+    openBillDueDate: null,
+    nextOpenBillAmount: null,
+    nextOpenBillId: null,
+    nextOpenBillDueDate: null,
+    pastBillIds: [],
+    latestPastDueISO: null,
+    billsCount: 0,
+  };
+
   try {
     const billsRes = await fetch(`${PLUGGY_BASE_URL}/bills?accountId=${accountId}`, {
       headers,
     });
-    if (!billsRes.ok) {
-      return {
-        openBillAmount: null,
-        openBillId: null,
-        openBillDueDate: null,
-        pastBillIds: [],
-        latestPastDueISO: null,
-        billsCount: 0,
-      };
-    }
+    if (!billsRes.ok) return empty;
 
     const billsJson: { results?: PluggyRawBill[] } = await billsRes.json();
     const bills = (billsJson.results || []).sort((a, b) =>
         String(a.dueDate || '').localeCompare(String(b.dueDate || ''))
     );
 
-    if (bills.length === 0) {
-      return {
-        openBillAmount: null,
-        openBillId: null,
-        openBillDueDate: null,
-        pastBillIds: [],
-        latestPastDueISO: null,
-        billsCount: 0,
-      };
-    }
+    if (bills.length === 0) return empty;
 
     const pastBills = bills.filter((b) => {
       const dueISO = String(b.dueDate || '').slice(0, 10);
@@ -360,9 +355,7 @@ async function fetchCurrentCycleBill(
 
     if (upcomingBills.length === 0) {
       return {
-        openBillAmount: null,
-        openBillId: null,
-        openBillDueDate: null,
+        ...empty,
         pastBillIds,
         latestPastDueISO,
         billsCount: bills.length,
@@ -385,24 +378,24 @@ async function fetchCurrentCycleBill(
       currentBill = upcomingBills[0];
     }
 
+    const nextBill = upcomingBills.find((b) => b.id !== currentBill?.id) || null;
+
     const rawTotal = Math.abs(Number(currentBill.totalAmount || 0));
+    const nextRawTotal = nextBill ? Math.abs(Number(nextBill.totalAmount || 0)) : 0;
+
     return {
       openBillAmount: rawTotal > 0 ? rawTotal : null,
       openBillId: currentBill.id || null,
       openBillDueDate: formatPluggyShortDate(currentBill.dueDate),
+      nextOpenBillAmount: nextRawTotal > 0 ? nextRawTotal : null,
+      nextOpenBillId: nextBill?.id || null,
+      nextOpenBillDueDate: formatPluggyShortDate(nextBill?.dueDate),
       pastBillIds,
       latestPastDueISO,
       billsCount: bills.length,
     };
   } catch {
-    return {
-      openBillAmount: null,
-      openBillId: null,
-      openBillDueDate: null,
-      pastBillIds: [],
-      latestPastDueISO: null,
-      billsCount: 0,
-    };
+    return empty;
   }
 }
 
@@ -445,6 +438,16 @@ export async function syncPluggyItem(
     }));
   }
 
+  // Solicita atualização em segundo plano na Pluggy caso esteja elegível
+  await fetch(`${PLUGGY_BASE_URL}/items/${itemId}`, {
+    method: 'PATCH',
+    headers: {
+      ...headers,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  }).catch(() => null);
+
   const itemRes = await fetch(`${PLUGGY_BASE_URL}/items/${itemId}`, { headers });
   const itemData = itemRes.ok ? await itemRes.json() : null;
   const connectorName = itemData?.connector?.name || fallbackConnectorName;
@@ -472,6 +475,7 @@ export async function syncPluggyItem(
       string,
       {
         openBillId: string | null;
+        nextOpenBillId: string | null;
         pastBillIds: Set<string>;
         cycleStartISO: string;
         cycleEndISO: string;
@@ -484,6 +488,9 @@ export async function syncPluggyItem(
     openBillAmount: number | null;
     openBillId: string | null;
     openBillDueDate: string | null;
+    nextOpenBillAmount: number | null;
+    nextOpenBillId: string | null;
+    nextOpenBillDueDate: string | null;
     billsCount: number;
   }> = [];
 
@@ -497,6 +504,9 @@ export async function syncPluggyItem(
       openBillAmount,
       openBillId,
       openBillDueDate,
+      nextOpenBillAmount,
+      nextOpenBillId,
+      nextOpenBillDueDate,
       pastBillIds,
       latestPastDueISO,
       billsCount,
@@ -530,6 +540,7 @@ export async function syncPluggyItem(
 
     billMetaByAccountId.set(acc.id, {
       openBillId,
+      nextOpenBillId,
       pastBillIds: pastSet,
       cycleStartISO,
       cycleEndISO,
@@ -541,6 +552,9 @@ export async function syncPluggyItem(
       openBillAmount,
       openBillId,
       openBillDueDate,
+      nextOpenBillAmount,
+      nextOpenBillId,
+      nextOpenBillDueDate,
       billsCount,
     });
   }
@@ -574,6 +588,7 @@ export async function syncPluggyItem(
   }).format(fromDateObj);
 
   const openCycleSumByAccountId = new Map<string, number>();
+  const nextCycleSumByAccountId = new Map<string, number>();
   const rawTxCountByAccountId = new Map<string, number>();
 
   const rowsToUpsert: Array<{
@@ -601,6 +616,7 @@ export async function syncPluggyItem(
     rawTxCountByAccountId.set(acc.id, pluggyTxs.length);
 
     let cardOpenCycleSum = 0;
+    let cardNextCycleSum = 0;
 
     for (const tx of pluggyTxs) {
       if (String(tx.status || '').toUpperCase() === 'CANCELLED') continue;
@@ -623,28 +639,26 @@ export async function syncPluggyItem(
         const belongsToPastBill = txBillId ? billMeta.pastBillIds.has(txBillId) : false;
         const matchesOpenBill =
             billMeta.openBillId && txBillId ? txBillId === billMeta.openBillId : false;
+        const matchesNextBill =
+            billMeta.nextOpenBillId && txBillId ? txBillId === billMeta.nextOpenBillId : false;
 
         if (
             matchesOpenBill ||
             (!belongsToPastBill &&
+                !matchesNextBill &&
                 txDate >= billMeta.cycleStartISO &&
                 txDate <= billMeta.cycleEndISO)
         ) {
           cardOpenCycleSum += absAmount;
+        } else if (
+            matchesNextBill ||
+            (!belongsToPastBill && !matchesOpenBill && txDate > billMeta.cycleEndISO)
+        ) {
+          cardNextCycleSum += absAmount;
         }
       }
 
       if (txDate < fromDate || txDate > endOfCurrentMonthISO) continue;
-
-      if (
-          acc.type === 'CREDIT' &&
-          billMeta?.openBillId &&
-          tx.creditCardMetadata?.billId &&
-          tx.creditCardMetadata.billId !== billMeta.openBillId &&
-          txDate > todayISO
-      ) {
-        continue;
-      }
 
       const txTime = new Intl.DateTimeFormat('pt-BR', {
         timeZone: 'America/Sao_Paulo',
@@ -739,13 +753,24 @@ export async function syncPluggyItem(
 
     if (acc.type === 'CREDIT') {
       openCycleSumByAccountId.set(acc.id, Number(cardOpenCycleSum.toFixed(2)));
+      nextCycleSumByAccountId.set(acc.id, Number(cardNextCycleSum.toFixed(2)));
     }
   }
 
   const creditCards: BankCreditCard[] = creditCardsDraft.map(
-      ({ acc, bankLabel, openBillAmount, openBillId, openBillDueDate, billsCount }) => {
+      ({
+         acc,
+         bankLabel,
+         openBillAmount,
+         openBillId,
+         openBillDueDate,
+         nextOpenBillAmount,
+         nextOpenBillDueDate,
+         billsCount,
+       }) => {
         const rawBalance = Math.abs(Number(acc.balance || 0));
         const openCycleAmount = openCycleSumByAccountId.get(acc.id) ?? 0;
+        const nextCycleAmount = nextCycleSumByAccountId.get(acc.id) ?? 0;
         const rawTxCount = rawTxCountByAccountId.get(acc.id) ?? 0;
         const prevCard = previousCardsMap.get(acc.id);
 
@@ -766,6 +791,9 @@ export async function syncPluggyItem(
           openBillAmount,
           openBillId,
           openCycleAmount,
+          nextOpenBillAmount,
+          nextDueDate: nextOpenBillDueDate || 'Em aberto',
+          nextCycleAmount,
           manualOpenAmount: prevCard?.manualOpenAmount ?? null,
           rawBillsCount: billsCount,
           rawTxCount,
