@@ -428,7 +428,7 @@ export async function syncPluggyItem(
 
   const { data: prevConnRow } = await db
       .from('finago_bank_connections')
-      .select('credit_cards, user_id')
+      .select('credit_cards, user_id, last_sync_at')
       .eq('item_id', itemId)
       .maybeSingle();
 
@@ -452,15 +452,7 @@ export async function syncPluggyItem(
     }));
   }
 
-  await fetch(`${PLUGGY_BASE_URL}/items/${itemId}`, {
-    method: 'PATCH',
-    headers: {
-      ...headers,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({}),
-  }).catch(() => null);
-
+  // Lê primeiro os dados já consolidados na Pluggy (sem colocar o item em UPDATING antes da leitura)
   const itemRes = await fetch(`${PLUGGY_BASE_URL}/items/${itemId}`, { headers });
   const itemData = itemRes.ok ? await itemRes.json() : null;
   const connectorName = itemData?.connector?.name || fallbackConnectorName;
@@ -482,6 +474,7 @@ export async function syncPluggyItem(
       2,
       '0'
   )}`;
+  const rollingCycleStartISO = subtractOneMonthISO(todayISO);
 
   const creditAccounts = accounts.filter((acc) => acc.type === 'CREDIT');
   const billMetaByAccountId = new Map<
@@ -538,17 +531,12 @@ export async function syncPluggyItem(
         ? String(acc.creditData.balanceCloseDate).slice(0, 10)
         : null;
 
-    let cycleStartISO = subtractOneMonthISO(todayISO);
+    let cycleStartISO = rollingCycleStartISO;
     let cycleEndISO = endOfCurrentMonthISO;
 
-    if (rawCloseISO) {
-      if (rawCloseISO >= todayISO) {
-        cycleStartISO = subtractOneMonthISO(rawCloseISO);
-        cycleEndISO = rawCloseISO;
-      } else {
-        cycleStartISO = rawCloseISO;
-        cycleEndISO = addOneMonthISO(rawCloseISO);
-      }
+    if (rawCloseISO && rawCloseISO >= todayISO) {
+      cycleStartISO = subtractOneMonthISO(rawCloseISO);
+      cycleEndISO = rawCloseISO;
     } else if (latestPastDueISO) {
       cycleStartISO = latestPastDueISO;
       cycleEndISO = addOneMonthISO(latestPastDueISO);
@@ -671,10 +659,7 @@ export async function syncPluggyItem(
             ) {
               cardNextCycleSum += absAmount;
             }
-          } else if (
-              txDate >= billMeta.cycleStartISO &&
-              txDate <= billMeta.cycleEndISO
-          ) {
+          } else if (txDate >= billMeta.cycleStartISO) {
             cardOpenCycleSum += absAmount;
           }
         }
@@ -791,14 +776,33 @@ export async function syncPluggyItem(
          billsCount,
        }) => {
         const rawBalance = Math.abs(Number(acc.balance || 0));
-        const openCycleAmount = openCycleSumByAccountId.get(acc.id) ?? 0;
+        const txOpenCycle = openCycleSumByAccountId.get(acc.id) ?? 0;
         const txNextCycle = nextCycleSumByAccountId.get(acc.id) ?? 0;
         const rawTxCount = rawTxCountByAccountId.get(acc.id) ?? 0;
         const prevCard = previousCardsMap.get(acc.id);
 
-        const resolvedNextCycle = Number(
+        // Se a Pluggy retornou 0 transações nesta chamada, preserva o ciclo anterior em vez de zerar
+        const preservedOpenCycle =
+            rawTxCount === 0 && Number(prevCard?.openCycleAmount ?? 0) > 0
+                ? Number(prevCard?.openCycleAmount ?? 0)
+                : txOpenCycle;
+
+        const computedNext = Number(
             Math.max(txNextCycle, nextOpenBillAmount ?? 0).toFixed(2)
         );
+        const preservedNextCycle =
+            rawTxCount === 0 &&
+            computedNext === 0 &&
+            Number(prevCard?.nextCycleAmount ?? 0) > 0
+                ? Number(prevCard?.nextCycleAmount ?? 0)
+                : computedNext;
+
+        // Mantém o ajuste manual enquanto a Pluggy ainda não virou para uma nova fatura oficial
+        const sameBillCycle = (prevCard?.openBillId ?? null) === (openBillId ?? null);
+        const resolvedManualAmount =
+            sameBillCycle && computedNext === 0
+                ? (prevCard?.manualOpenAmount ?? null)
+                : null;
 
         const rawDueISO = acc.creditData?.balanceDueDate
             ? String(acc.creditData.balanceDueDate).slice(0, 10)
@@ -816,11 +820,11 @@ export async function syncPluggyItem(
           balance: rawBalance,
           openBillAmount,
           openBillId,
-          openCycleAmount,
+          openCycleAmount: preservedOpenCycle,
           nextOpenBillAmount,
           nextDueDate: nextOpenBillDueDate || 'Em aberto',
-          nextCycleAmount: resolvedNextCycle,
-          manualOpenAmount: prevCard?.manualOpenAmount ?? null,
+          nextCycleAmount: preservedNextCycle,
+          manualOpenAmount: resolvedManualAmount,
           rawBillsCount: billsCount,
           rawTxCount,
           creditLimit:
@@ -863,6 +867,21 @@ export async function syncPluggyItem(
     if (upsertError) {
       throw new Error(`Erro ao salvar lançamentos no Supabase: ${upsertError.message}`);
     }
+  }
+
+  // Solicita atualização em segundo plano para a próxima leitura apenas se não estiver em andamento
+  const lastSyncMs = prevConnRow?.last_sync_at
+      ? new Date(prevConnRow.last_sync_at).getTime()
+      : 0;
+  if (status !== 'UPDATING' && Date.now() - lastSyncMs > 30 * 60 * 1000) {
+    await fetch(`${PLUGGY_BASE_URL}/items/${itemId}`, {
+      method: 'PATCH',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    }).catch(() => null);
   }
 
   return {

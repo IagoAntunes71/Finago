@@ -417,7 +417,10 @@ export function detectRecurringSubscriptions(
     });
 }
 
-function parseShortCloseDateToISO(closeDate: string | null | undefined, todayISO: string): string | null {
+function parseShortCloseDateToISO(
+    closeDate: string | null | undefined,
+    todayISO: string
+): string | null {
     if (!closeDate || !todayISO) return null;
     const parts = closeDate.split('/');
     if (parts.length !== 2) return null;
@@ -570,7 +573,7 @@ export function computeFinanceMetrics(
                     );
 
                     if (paidForThisCard > 0 && remainingClosedBill === 0) {
-                        // Fatura fechada quitada: exibe automaticamente a nova fatura em aberto
+                        // Fatura fechada quitada: vira automaticamente para a nova fatura em aberto
                         isClosedBillPaid = true;
                         resolvedDueDate = card.nextDueDate || 'Em aberto';
 
@@ -592,12 +595,11 @@ export function computeFinanceMetrics(
                     } else {
                         invoiceAmount = remainingClosedBill;
                     }
-                } else if (openCycleMonthAmount > 0) {
-                    // Fatura atual ainda aberta (ex.: Mercado Pago ou após banco compensar a anterior)
-                    invoiceAmount = openCycleMonthAmount;
                 } else if (manualAmount !== null) {
                     invoiceAmount = manualAmount;
                     isManualOpenValue = true;
+                } else if (openCycleMonthAmount > 0) {
+                    invoiceAmount = openCycleMonthAmount;
                 }
 
                 bankInvoices.push({

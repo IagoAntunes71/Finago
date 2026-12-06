@@ -375,7 +375,7 @@ export function BanksTab({
                                                             inputMode="decimal"
                                                             value={manualInput}
                                                             onChange={(e) => setManualInput(e.target.value)}
-                                                            placeholder="Valor manual (deixe vazio p/ automático)"
+                                                            placeholder="Valor da fatura (deixe vazio p/ automático)"
                                                             className="w-full rounded-lg border border-white/[0.1] bg-[#1A211D] px-2.5 py-1.5 font-mono text-xs text-[#F5F7F5] outline-none focus:border-[#22C55E]"
                                                         />
                                                         <button
@@ -394,7 +394,7 @@ export function BanksTab({
                                                 {card.cardTransactions.length === 0 ? (
                                                     <p className="py-3 text-center text-xs text-[#6E7771]">
                                                         {card.isClosedBillPaid
-                                                            ? 'Nenhuma compra nova lançada na fatura em aberto ainda.'
+                                                            ? 'Aguardando o banco liberar os lançamentos da nova fatura no Open Finance.'
                                                             : 'Nenhum lançamento detalhado neste ciclo.'}
                                                     </p>
                                                 ) : (
