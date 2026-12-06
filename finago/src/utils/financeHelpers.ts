@@ -259,6 +259,12 @@ export function computeFinanceMetrics(
         sparklineValues.push(0, 0, 0, 0, 0, 0, 0);
     }
 
+    const recentCycleCutoffISO = dateInfo.todayISO
+        ? new Date(new Date(`${dateInfo.todayISO}T12:00:00Z`).getTime() - 32 * 86400000)
+            .toISOString()
+            .slice(0, 10)
+        : '';
+
     const bankInvoices: BankInvoiceSummary[] = [];
     let colorIdx = 0;
 
@@ -273,7 +279,12 @@ export function computeFinanceMetrics(
                 const color = getBankAccentColor(cardBankName, colorIdx);
                 colorIdx += 1;
 
-                const cardTxs = monthTransactions.filter((t) => {
+                const isOpenUnclosed = !card.dueDate || card.dueDate === 'Em aberto';
+                const txPool = isOpenUnclosed
+                    ? transactions.filter((t) => !recentCycleCutoffISO || t.date >= recentCycleCutoffISO)
+                    : monthTransactions;
+
+                const cardTxs = txPool.filter((t) => {
                     if (t.kind !== 'expense' || t.method !== 'Cartão') return false;
                     const txBank = normalizeBankDisplayName(t.bankName);
                     if (txBank && txBank.toLowerCase() === cardBankName.toLowerCase()) {
@@ -285,10 +296,8 @@ export function computeFinanceMetrics(
                     return false;
                 });
 
-                const computedMonthCharges = cardTxs.reduce((sum, t) => sum + t.amount, 0);
+                const computedCycleCharges = cardTxs.reduce((sum, t) => sum + t.amount, 0);
 
-                // 1. Se a fatura oficial do mês existe (ex: Nubank), usa openBillAmount
-                // 2. Se está em aberto (ex: Mercado Pago), usa APENAS os lançamentos em aberto do mês (nunca card.balance)
                 const officialMonthBill =
                     card.openBillAmount != null && Number(card.openBillAmount) > 0
                         ? Number(card.openBillAmount)
@@ -297,7 +306,7 @@ export function computeFinanceMetrics(
                 const openCycleMonthAmount = Math.max(
                     0,
                     Number(card.openCycleAmount ?? 0),
-                    computedMonthCharges
+                    computedCycleCharges
                 );
 
                 const invoiceAmount =

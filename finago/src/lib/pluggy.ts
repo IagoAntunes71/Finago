@@ -62,6 +62,34 @@ function normalizeText(text: string): string {
       .replace(/[\u0300-\u036f]/g, '');
 }
 
+function subtractOneMonthISO(isoDate: string): string {
+  const [yStr, mStr, dStr] = isoDate.slice(0, 10).split('-');
+  let year = Number(yStr);
+  let month = Number(mStr) - 1;
+  const day = Number(dStr);
+  if (month < 1) {
+    month = 12;
+    year -= 1;
+  }
+  const maxDayInPrevMonth = new Date(year, month, 0).getDate();
+  const safeDay = Math.min(day, maxDayInPrevMonth);
+  return `${year}-${String(month).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+}
+
+function addOneMonthISO(isoDate: string): string {
+  const [yStr, mStr, dStr] = isoDate.slice(0, 10).split('-');
+  let year = Number(yStr);
+  let month = Number(mStr) + 1;
+  const day = Number(dStr);
+  if (month > 12) {
+    month = 1;
+    year += 1;
+  }
+  const maxDayInNextMonth = new Date(year, month, 0).getDate();
+  const safeDay = Math.min(day, maxDayInNextMonth);
+  return `${year}-${String(month).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+}
+
 export function resolveInstitutionName(
     connectorName: string,
     accountName?: string | null,
@@ -237,9 +265,10 @@ export async function discoverPluggyItems(): Promise<void> {
   }
 }
 
-async function fetchCurrentMonthBill(
+async function fetchCurrentCycleBill(
     accountId: string,
     balanceDueDate: string | null | undefined,
+    todayISO: string,
     headers: Record<string, string>
 ): Promise<{
   openBillAmount: number | null;
@@ -263,7 +292,10 @@ async function fetchCurrentMonthBill(
     }
 
     const billsJson: { results?: PluggyRawBill[] } = await billsRes.json();
-    const bills = billsJson.results || [];
+    const bills = (billsJson.results || []).sort((a, b) =>
+        String(a.dueDate || '').localeCompare(String(b.dueDate || ''))
+    );
+
     if (bills.length === 0) {
       return {
         openBillAmount: null,
@@ -274,14 +306,11 @@ async function fetchCurrentMonthBill(
       };
     }
 
-    const todayISO = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Sao_Paulo',
-    }).format(new Date());
-    const currentMonthPrefix = todayISO.slice(0, 7);
-
     const pastBills = bills.filter((b) => {
-      const dueMonth = String(b.dueDate || '').slice(0, 7);
-      return dueMonth && dueMonth < currentMonthPrefix;
+      const dueISO = String(b.dueDate || '').slice(0, 10);
+      const state = String(b.state || '').toUpperCase();
+      if (state === 'OPEN') return false;
+      return state === 'PAID' || (dueISO !== '' && dueISO < todayISO);
     });
 
     const pastBillIds = pastBills.map((b) => b.id).filter(Boolean);
@@ -292,12 +321,14 @@ async function fetchCurrentMonthBill(
             .sort()
             .pop() || null;
 
-    const currentOrUpcomingBills = bills.filter((b) => {
-      const dueMonth = String(b.dueDate || '').slice(0, 7);
-      return dueMonth && dueMonth >= currentMonthPrefix;
+    const upcomingBills = bills.filter((b) => {
+      const dueISO = String(b.dueDate || '').slice(0, 10);
+      const state = String(b.state || '').toUpperCase();
+      if (state === 'PAID') return false;
+      return state === 'OPEN' || (dueISO !== '' && dueISO >= todayISO);
     });
 
-    if (currentOrUpcomingBills.length === 0) {
+    if (upcomingBills.length === 0) {
       return {
         openBillAmount: null,
         openBillId: null,
@@ -309,34 +340,21 @@ async function fetchCurrentMonthBill(
 
     const targetDueISO = balanceDueDate ? String(balanceDueDate).slice(0, 10) : null;
 
-    let currentBill = currentOrUpcomingBills.find(
+    // 1. Fatura explicitamente marcada como OPEN
+    let currentBill = upcomingBills.find(
         (b) => String(b.state || '').toUpperCase() === 'OPEN'
     );
 
-    if (!currentBill && targetDueISO && targetDueISO.slice(0, 7) >= currentMonthPrefix) {
-      currentBill = currentOrUpcomingBills.find(
-          (b) =>
-              String(b.dueDate || '').slice(0, 10) === targetDueISO &&
-              String(b.state || '').toUpperCase() !== 'PAID'
+    // 2. Fatura que bate com balanceDueDate da conta
+    if (!currentBill && targetDueISO) {
+      currentBill = upcomingBills.find(
+          (b) => String(b.dueDate || '').slice(0, 10) === targetDueISO
       );
     }
 
+    // 3. Próxima fatura do ciclo atual (mesmo se o vencimento cair no início do mês seguinte)
     if (!currentBill) {
-      currentBill = currentOrUpcomingBills.find(
-          (b) =>
-              String(b.dueDate || '').startsWith(currentMonthPrefix) &&
-              String(b.state || '').toUpperCase() !== 'PAID'
-      );
-    }
-
-    if (!currentBill) {
-      return {
-        openBillAmount: null,
-        openBillId: null,
-        openBillDueDate: null,
-        pastBillIds,
-        latestPastDueISO,
-      };
+      currentBill = upcomingBills[0];
     }
 
     const rawTotal = Math.abs(Number(currentBill.totalAmount || 0));
@@ -385,19 +403,22 @@ export async function syncPluggyItem(
   const todayISO = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
   }).format(new Date());
-  const currentMonthPrefix = todayISO.slice(0, 7);
   const [curYearStr, curMonthStr] = todayISO.split('-');
   const lastDayOfCurMonth = new Date(Number(curYearStr), Number(curMonthStr), 0).getDate();
   const endOfCurrentMonthISO = `${curYearStr}-${curMonthStr}-${String(lastDayOfCurMonth).padStart(
       2,
       '0'
   )}`;
-  const startOfCurrentMonthISO = `${currentMonthPrefix}-01`;
 
   const creditAccounts = accounts.filter((acc) => acc.type === 'CREDIT');
   const billMetaByAccountId = new Map<
       string,
-      { openBillId: string | null; pastBillIds: Set<string>; cycleStartISO: string }
+      {
+        openBillId: string | null;
+        pastBillIds: Set<string>;
+        cycleStartISO: string;
+        cycleEndISO: string;
+      }
   >();
 
   const creditCardsDraft: Array<{
@@ -420,16 +441,42 @@ export async function syncPluggyItem(
       openBillDueDate,
       pastBillIds,
       latestPastDueISO,
-    } = await fetchCurrentMonthBill(acc.id, acc.creditData?.balanceDueDate, headers);
+    } = await fetchCurrentCycleBill(
+        acc.id,
+        acc.creditData?.balanceDueDate,
+        todayISO,
+        headers
+    );
 
     const pastSet = new Set(pastBillIds);
-    // Início do ciclo aberto: data de fechamento anterior (se houver) ou 1º dia do mês corrente
-    const cycleStartISO =
-        latestPastDueISO && latestPastDueISO < startOfCurrentMonthISO
-            ? latestPastDueISO
-            : startOfCurrentMonthISO;
+    const rawCloseISO = acc.creditData?.balanceCloseDate
+        ? String(acc.creditData.balanceCloseDate).slice(0, 10)
+        : null;
 
-    billMetaByAccountId.set(acc.id, { openBillId, pastBillIds: pastSet, cycleStartISO });
+    // Calcula janela real do ciclo em aberto (30 dias antes do fechamento atual ou após o fechamento anterior)
+    let cycleStartISO = subtractOneMonthISO(todayISO);
+    let cycleEndISO = endOfCurrentMonthISO;
+
+    if (rawCloseISO) {
+      if (rawCloseISO >= todayISO) {
+        cycleStartISO = subtractOneMonthISO(rawCloseISO);
+        cycleEndISO = rawCloseISO;
+      } else {
+        cycleStartISO = rawCloseISO;
+        cycleEndISO = addOneMonthISO(rawCloseISO);
+      }
+    } else if (latestPastDueISO) {
+      cycleStartISO = latestPastDueISO;
+      cycleEndISO = addOneMonthISO(latestPastDueISO);
+    }
+
+    billMetaByAccountId.set(acc.id, {
+      openBillId,
+      pastBillIds: pastSet,
+      cycleStartISO,
+      cycleEndISO,
+    });
+
     creditCardsDraft.push({
       acc,
       bankLabel,
@@ -455,7 +502,7 @@ export async function syncPluggyItem(
   const claimedManualIds = new Set<string>();
   const existingInvoicePayments = (existingRows || []).filter((r) => r.kind === 'invoice_payment');
 
-  const fromDateObj = new Date(Date.now() - 35 * 24 * 60 * 60 * 1000);
+  const fromDateObj = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
   const fromDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
   }).format(fromDateObj);
@@ -484,7 +531,7 @@ export async function syncPluggyItem(
     const billMeta = billMetaByAccountId.get(acc.id);
 
     const txRes: Response = await fetch(
-        `${PLUGGY_BASE_URL}/transactions?accountId=${acc.id}&pageSize=100`,
+        `${PLUGGY_BASE_URL}/transactions?accountId=${acc.id}&from=${fromDate}&pageSize=500`,
         { headers }
     );
     if (!txRes.ok) continue;
@@ -504,18 +551,22 @@ export async function syncPluggyItem(
         timeZone: 'America/Sao_Paulo',
       }).format(rawDate);
 
-      // Soma APENAS compras do ciclo em aberto atual (nunca acc.balance / limite reservado)
-      if (acc.type === 'CREDIT' && tx.type === 'DEBIT') {
+      const isCreditCharge =
+          acc.type === 'CREDIT' &&
+          (tx.type === 'DEBIT' || (!tx.type && Number(tx.amount || 0) > 0));
+
+      // Soma APENAS compras do ciclo em aberto atual (sem parcelas de meses futuros e sem usar acc.balance)
+      if (isCreditCharge && billMeta) {
         const txBillId = tx.creditCardMetadata?.billId || null;
-        const belongsToPastBill = txBillId ? billMeta?.pastBillIds.has(txBillId) : false;
+        const belongsToPastBill = txBillId ? billMeta.pastBillIds.has(txBillId) : false;
         const matchesOpenBill =
-            billMeta?.openBillId && txBillId ? txBillId === billMeta.openBillId : false;
+            billMeta.openBillId && txBillId ? txBillId === billMeta.openBillId : false;
 
         if (
             matchesOpenBill ||
             (!belongsToPastBill &&
-                txDate >= (billMeta?.cycleStartISO || startOfCurrentMonthISO) &&
-                txDate <= endOfCurrentMonthISO)
+                txDate >= billMeta.cycleStartISO &&
+                txDate <= billMeta.cycleEndISO)
         ) {
           cardOpenCycleSum += absAmount;
         }
@@ -547,7 +598,7 @@ export async function syncPluggyItem(
       let method: PaymentMethod = 'Cartão';
 
       if (acc.type === 'CREDIT') {
-        if (tx.type === 'DEBIT') {
+        if (isCreditCharge) {
           kind = 'expense';
           method = 'Cartão';
         } else {
@@ -628,11 +679,12 @@ export async function syncPluggyItem(
         const rawDueISO = acc.creditData?.balanceDueDate
             ? String(acc.creditData.balanceDueDate).slice(0, 10)
             : null;
-        const isDueInPastMonth = rawDueISO ? rawDueISO.slice(0, 7) < currentMonthPrefix : false;
+        const isDueInPast = rawDueISO ? rawDueISO < todayISO : false;
 
         const resolvedDueDate =
             openBillDueDate ||
-            (!isDueInPastMonth ? formatPluggyShortDate(rawDueISO) : 'Em aberto');
+            (!isDueInPast ? formatPluggyShortDate(rawDueISO) : 'Em aberto') ||
+            'Em aberto';
 
         return {
           accountId: acc.id,
