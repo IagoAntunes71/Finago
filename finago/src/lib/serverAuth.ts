@@ -1,45 +1,45 @@
 import { NextRequest } from 'next/server';
-import { User } from '@supabase/supabase-js';
+import { createClient, User } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabase';
 
-const OWNER_EMAIL = 'iagoantunesdev@outlook.com';
-
-export async function claimLegacyDataForOwner(userId: string, email?: string | null) {
-    if (!email || email.toLowerCase().trim() !== OWNER_EMAIL) return;
-
-    // Anexa todas as transações, conexões e configurações antigas (sem user_id) ao perfil do Iago
-    await supabaseAdmin
-        .from('finago_transactions')
-        .update({ user_id: userId })
-        .is('user_id', null);
-
-    await supabaseAdmin
-        .from('finago_bank_connections')
-        .update({ user_id: userId })
-        .is('user_id', null);
-
-    const { data: alreadyHasConfig } = await supabaseAdmin
-        .from('finago_config')
-        .select('user_id')
-        .eq('user_id', userId)
-        .maybeSingle();
-
-    if (!alreadyHasConfig) {
-        await supabaseAdmin
-            .from('finago_config')
-            .update({ user_id: userId })
-            .is('user_id', null);
-    }
-}
-
 export async function requireAuthUser(req: NextRequest): Promise<User | null> {
-    const authHeader = req.headers.get('authorization') || '';
+    const authHeader = req.headers.get('authorization') || req.headers.get('Authorization') || '';
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (!token) return null;
 
-    const { data, error } = await supabaseAdmin.auth.getUser(token);
-    if (error || !data?.user) return null;
+    if (!token || token === 'undefined' || token === 'null') {
+        return null;
+    }
 
-    await claimLegacyDataForOwner(data.user.id, data.user.email);
-    return data.user;
+    try {
+        if (supabaseAdmin && typeof supabaseAdmin.auth?.getUser === 'function') {
+            const { data, error } = await supabaseAdmin.auth.getUser(token);
+            if (!error && data?.user) {
+                return data.user;
+            }
+        }
+    } catch {
+        // Tenta validar via cliente público abaixo
+    }
+
+    const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+    const anonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+
+    if (supabaseUrl && anonKey) {
+        try {
+            const fallbackClient = createClient(supabaseUrl, anonKey, {
+                auth: {
+                    autoRefreshToken: false,
+                    persistSession: false,
+                },
+            });
+            const { data, error } = await fallbackClient.auth.getUser(token);
+            if (!error && data?.user) {
+                return data.user;
+            }
+        } catch {
+            return null;
+        }
+    }
+
+    return null;
 }

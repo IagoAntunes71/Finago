@@ -1,8 +1,8 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const anonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
 
 export const supabaseAdmin: SupabaseClient =
     typeof window === 'undefined' && supabaseUrl && serviceRoleKey
@@ -27,6 +27,7 @@ export function getSupabaseBrowser(): SupabaseClient {
             auth: {
                 persistSession: true,
                 autoRefreshToken: true,
+                detectSessionInUrl: true,
             },
         });
     }

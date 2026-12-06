@@ -83,14 +83,6 @@ export default function FinagoApp() {
 
   const toastTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
-  const authHeaders = useCallback(
-      (extra?: Record<string, string>): Record<string, string> => ({
-        ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
-        ...(extra || {}),
-      }),
-      [session?.access_token]
-  );
-
   const pushToast = useCallback(
       (titleText: string, subtitleText?: string, variant: ToastMessage['variant'] = 'success') => {
         const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -107,11 +99,77 @@ export default function FinagoApp() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  // Obtém sempre um token válido (renovando automaticamente se estiver expirado)
+  const getValidAccessToken = useCallback(
+      async (forceRefresh = false): Promise<string | null> => {
+        const supabase = getSupabaseBrowser();
+
+        if (!forceRefresh) {
+          const { data } = await supabase.auth.getSession();
+          const current = data.session;
+          if (current?.access_token) {
+            const nowSec = Math.floor(Date.now() / 1000);
+            const expiresAt = current.expires_at ?? nowSec + 300;
+            if (expiresAt - nowSec > 60) {
+              return current.access_token;
+            }
+          }
+        }
+
+        const { data: refreshed, error } = await supabase.auth.refreshSession();
+        if (!error && refreshed.session?.access_token) {
+          setSession(refreshed.session);
+          return refreshed.session.access_token;
+        }
+
+        return null;
+      },
+      []
+  );
+
+  // Fetch autenticado com tentativa automática de renovação se retornar 401
+  const authorizedFetch = useCallback(
+      async (url: string, init?: RequestInit): Promise<Response> => {
+        let token = await getValidAccessToken(false);
+
+        const makeRequest = (bearer: string | null) => {
+          const headers = new Headers(init?.headers || {});
+          if (bearer) {
+            headers.set('Authorization', `Bearer ${bearer}`);
+          }
+          return fetch(url, { ...init, headers });
+        };
+
+        let res = await makeRequest(token);
+
+        if (res.status === 401) {
+          token = await getValidAccessToken(true);
+          if (token) {
+            res = await makeRequest(token);
+          }
+        }
+
+        return res;
+      },
+      [getValidAccessToken]
+  );
+
   useEffect(() => {
     const supabase = getSupabaseBrowser();
 
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session ?? null);
+    supabase.auth.getSession().then(async ({ data }) => {
+      const active = data.session ?? null;
+      if (active) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        if ((active.expires_at ?? nowSec + 300) - nowSec <= 60) {
+          const { data: refreshed } = await supabase.auth.refreshSession();
+          setSession(refreshed.session ?? null);
+        } else {
+          setSession(active);
+        }
+      } else {
+        setSession(null);
+      }
       setAuthReady(true);
     });
 
@@ -126,16 +184,26 @@ export default function FinagoApp() {
   }, []);
 
   const syncFromCloud = useCallback(async () => {
-    if (!session?.access_token) return;
     setSyncing(true);
     try {
-      const headers = authHeaders();
       const [txRes, cfgRes, connRes, rulesRes] = await Promise.all([
-        fetch('/api/transactions', { headers }),
-        fetch('/api/config', { headers }),
-        fetch('/api/open-finance/sync?onlyList=1', { headers }),
-        fetch('/api/category-rules', { headers }),
+        authorizedFetch('/api/transactions'),
+        authorizedFetch('/api/config'),
+        authorizedFetch('/api/open-finance/sync?onlyList=1'),
+        authorizedFetch('/api/category-rules'),
       ]);
+
+      if (
+          txRes.status === 401 &&
+          cfgRes.status === 401 &&
+          connRes.status === 401
+      ) {
+        const supabase = getSupabaseBrowser();
+        await supabase.auth.signOut();
+        setSession(null);
+        pushToast('Sessão expirada', 'Entre novamente com seu e-mail e senha.', 'info');
+        return;
+      }
 
       if (txRes.ok) {
         const txData = await txRes.json();
@@ -144,9 +212,10 @@ export default function FinagoApp() {
       if (cfgRes.ok) {
         const cfgData = await cfgRes.json();
         if (cfgData.config) {
-          const avatarKey = `finago_avatar_${session.user.id}`;
+          const userId = session?.user?.id;
+          const avatarKey = userId ? `finago_avatar_${userId}` : '';
           const localAvatar =
-              typeof window !== 'undefined'
+              typeof window !== 'undefined' && avatarKey
                   ? window.localStorage.getItem(avatarKey) || undefined
                   : undefined;
           setConfig({
@@ -168,7 +237,7 @@ export default function FinagoApp() {
     } finally {
       setSyncing(false);
     }
-  }, [session?.access_token, session?.user?.id, authHeaders]);
+  }, [authorizedFetch, session?.user?.id, pushToast]);
 
   useEffect(() => {
     const refreshClock = () => setDateInfo(getBrazilDateInfo(new Date()));
@@ -176,7 +245,10 @@ export default function FinagoApp() {
 
     const interval = setInterval(refreshClock, 30_000);
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') refreshClock();
+      if (document.visibilityState === 'visible') {
+        refreshClock();
+        if (session) syncFromCloud();
+      }
     };
     window.addEventListener('focus', refreshClock);
     document.addEventListener('visibilitychange', onVisibility);
@@ -186,13 +258,13 @@ export default function FinagoApp() {
       window.removeEventListener('focus', refreshClock);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [session, syncFromCloud]);
 
   useEffect(() => {
-    if (session?.access_token) {
+    if (session) {
       syncFromCloud();
     }
-  }, [session?.access_token, syncFromCloud]);
+  }, [session, syncFromCloud]);
 
   const metrics = useMemo(
       () => computeFinanceMetrics(transactions, config, dateInfo, connections),
@@ -202,6 +274,7 @@ export default function FinagoApp() {
   async function handleSignOut() {
     const supabase = getSupabaseBrowser();
     await supabase.auth.signOut();
+    setSession(null);
     setTransactions([]);
     setConnections([]);
     setCategoryRules([]);
@@ -212,16 +285,20 @@ export default function FinagoApp() {
   async function handleOpenPluggyConnect(existingItemId?: string) {
     setSyncingBanks(true);
     try {
-      const res = await fetch('/api/open-finance/connect-token', {
+      const res = await authorizedFetch('/api/open-finance/connect-token', {
         method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(existingItemId ? { itemId: existingItemId } : {}),
       });
       const data = await res.json();
-      if (data.accessToken) {
+      if (res.ok && data.accessToken) {
         setConnectToken(data.accessToken);
       } else {
-        pushToast('Falha ao iniciar Open Finance', data.error || 'Tente novamente.', 'error');
+        pushToast(
+            'Falha ao iniciar Open Finance',
+            data.error || 'Tente sair e entrar novamente na sua conta.',
+            'error'
+        );
       }
     } catch {
       pushToast('Servidor indisponível', 'Não foi possível conectar com o Open Finance.', 'error');
@@ -233,9 +310,9 @@ export default function FinagoApp() {
   async function handleSyncAllBanks(specificItem?: { itemId: string; connectorName?: string }) {
     setSyncingBanks(true);
     try {
-      const res = await fetch('/api/open-finance/sync', {
+      const res = await authorizedFetch('/api/open-finance/sync', {
         method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(specificItem || {}),
       });
       const data = await res.json();
@@ -267,9 +344,9 @@ export default function FinagoApp() {
       accountId: string,
       amount: number | null
   ) {
-    const res = await fetch('/api/open-finance/sync', {
+    const res = await authorizedFetch('/api/open-finance/sync', {
       method: 'PATCH',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ itemId, accountId, manualOpenAmount: amount }),
     });
     const data = await res.json();
@@ -285,9 +362,8 @@ export default function FinagoApp() {
 
   async function handleRemoveConnection(itemId: string, name: string) {
     setConnections((prev) => prev.filter((c) => c.item_id !== itemId));
-    await fetch(`/api/open-finance/sync?itemId=${encodeURIComponent(itemId)}`, {
+    await authorizedFetch(`/api/open-finance/sync?itemId=${encodeURIComponent(itemId)}`, {
       method: 'DELETE',
-      headers: authHeaders(),
     });
     pushToast('Conexão removida', `${name} foi desconectado do Finago.`, 'info');
   }
@@ -320,9 +396,9 @@ export default function FinagoApp() {
     setKind('expense');
     setIsModalOpen(false);
 
-    await fetch('/api/transactions', {
+    await authorizedFetch('/api/transactions', {
       method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newTx),
     });
 
@@ -351,16 +427,16 @@ export default function FinagoApp() {
     );
     setEditingTx(null);
 
-    await fetch('/api/transactions', {
+    await authorizedFetch('/api/transactions', {
       method: 'PATCH',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: tx.id, category: newCategory }),
     });
 
     if (normKw.length >= 2) {
-      const ruleRes = await fetch('/api/category-rules', {
+      const ruleRes = await authorizedFetch('/api/category-rules', {
         method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ keyword: normKw, category: newCategory }),
       });
       if (ruleRes.ok) {
@@ -380,9 +456,8 @@ export default function FinagoApp() {
 
   async function handleDeleteCategoryRule(id: string, keyword: string) {
     setCategoryRules((prev) => prev.filter((r) => r.id !== id));
-    await fetch(`/api/category-rules?id=${encodeURIComponent(id)}`, {
+    await authorizedFetch(`/api/category-rules?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
-      headers: authHeaders(),
     });
     pushToast('Regra removida', `"${keyword}" excluída`, 'info');
   }
@@ -399,9 +474,8 @@ export default function FinagoApp() {
     setTransactions((prev) => prev.filter((t) => t.id !== id));
     if (editingTx?.id === id) setEditingTx(null);
 
-    await fetch(`/api/transactions?id=${encodeURIComponent(id)}`, {
+    await authorizedFetch(`/api/transactions?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
-      headers: authHeaders(),
     });
 
     pushToast('Lançamento excluído', removed?.title, 'info');
@@ -410,9 +484,9 @@ export default function FinagoApp() {
   async function persistConfig(nextConfig: BudgetConfig, feedbackTitle: string, feedbackSub?: string) {
     setSavingConfig(true);
     try {
-      await fetch('/api/config', {
+      await authorizedFetch('/api/config', {
         method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(nextConfig),
       });
       pushToast(feedbackTitle, feedbackSub, 'success');
@@ -458,9 +532,9 @@ export default function FinagoApp() {
       const imported = parseBankStatement(content, file.name);
       if (imported.length > 0) {
         setIsModalOpen(false);
-        await fetch('/api/transactions', {
+        await authorizedFetch('/api/transactions', {
           method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(imported),
         });
         await syncFromCloud();
