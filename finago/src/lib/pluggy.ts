@@ -233,7 +233,7 @@ export async function discoverPluggyItems(): Promise<void> {
       });
     }
   } catch {
-    // Ignora silenciosamente se o plano Pluggy não expuser listagem global /items
+    // Ignora silenciosamente
   }
 }
 
@@ -246,6 +246,7 @@ async function fetchCurrentMonthBill(
   openBillId: string | null;
   openBillDueDate: string | null;
   pastBillIds: string[];
+  latestPastDueISO: string | null;
 }> {
   try {
     const billsRes = await fetch(`${PLUGGY_BASE_URL}/bills?accountId=${accountId}`, {
@@ -257,6 +258,7 @@ async function fetchCurrentMonthBill(
         openBillId: null,
         openBillDueDate: null,
         pastBillIds: [],
+        latestPastDueISO: null,
       };
     }
 
@@ -268,6 +270,7 @@ async function fetchCurrentMonthBill(
         openBillId: null,
         openBillDueDate: null,
         pastBillIds: [],
+        latestPastDueISO: null,
       };
     }
 
@@ -276,16 +279,19 @@ async function fetchCurrentMonthBill(
     }).format(new Date());
     const currentMonthPrefix = todayISO.slice(0, 7);
 
-    // Guarda IDs de faturas de meses anteriores (ex: fatura de novembro 13/11 que ainda não fechou)
-    const pastBillIds = bills
-        .filter((b) => {
-          const dueMonth = String(b.dueDate || '').slice(0, 7);
-          return dueMonth && dueMonth < currentMonthPrefix;
-        })
-        .map((b) => b.id)
-        .filter(Boolean);
+    const pastBills = bills.filter((b) => {
+      const dueMonth = String(b.dueDate || '').slice(0, 7);
+      return dueMonth && dueMonth < currentMonthPrefix;
+    });
 
-    // Considera apenas faturas cujo vencimento seja do mês atual em diante (>= currentMonthPrefix)
+    const pastBillIds = pastBills.map((b) => b.id).filter(Boolean);
+    const latestPastDueISO =
+        pastBills
+            .map((b) => String(b.dueDate || '').slice(0, 10))
+            .filter(Boolean)
+            .sort()
+            .pop() || null;
+
     const currentOrUpcomingBills = bills.filter((b) => {
       const dueMonth = String(b.dueDate || '').slice(0, 7);
       return dueMonth && dueMonth >= currentMonthPrefix;
@@ -297,17 +303,16 @@ async function fetchCurrentMonthBill(
         openBillId: null,
         openBillDueDate: null,
         pastBillIds,
+        latestPastDueISO,
       };
     }
 
     const targetDueISO = balanceDueDate ? String(balanceDueDate).slice(0, 10) : null;
 
-    // 1. Prioriza a fatura aberta do ciclo atual/futuro
     let currentBill = currentOrUpcomingBills.find(
         (b) => String(b.state || '').toUpperCase() === 'OPEN'
     );
 
-    // 2. Busca pela data de vencimento do mês corrente
     if (!currentBill && targetDueISO && targetDueISO.slice(0, 7) >= currentMonthPrefix) {
       currentBill = currentOrUpcomingBills.find(
           (b) =>
@@ -330,6 +335,7 @@ async function fetchCurrentMonthBill(
         openBillId: null,
         openBillDueDate: null,
         pastBillIds,
+        latestPastDueISO,
       };
     }
 
@@ -339,6 +345,7 @@ async function fetchCurrentMonthBill(
       openBillId: currentBill.id || null,
       openBillDueDate: formatPluggyShortDate(currentBill.dueDate),
       pastBillIds,
+      latestPastDueISO,
     };
   } catch {
     return {
@@ -346,6 +353,7 @@ async function fetchCurrentMonthBill(
       openBillId: null,
       openBillDueDate: null,
       pastBillIds: [],
+      latestPastDueISO: null,
     };
   }
 }
@@ -362,13 +370,11 @@ export async function syncPluggyItem(
   const apiKey = await getPluggyApiKey();
   const headers = { 'X-API-KEY': apiKey };
 
-  // 1. Buscar metadados da conexão (Item)
   const itemRes = await fetch(`${PLUGGY_BASE_URL}/items/${itemId}`, { headers });
   const itemData = itemRes.ok ? await itemRes.json() : null;
   const connectorName = itemData?.connector?.name || fallbackConnectorName;
   const status = itemData?.status || 'UPDATED';
 
-  // 2. Buscar contas vinculadas ao Item
   const accRes = await fetch(`${PLUGGY_BASE_URL}/accounts?itemId=${itemId}`, { headers });
   if (!accRes.ok) {
     throw new Error(`Erro ao listar contas Pluggy (${accRes.status})`);
@@ -386,20 +392,20 @@ export async function syncPluggyItem(
       2,
       '0'
   )}`;
+  const startOfCurrentMonthISO = `${currentMonthPrefix}-01`;
 
-  // 3. Buscar faturas do ciclo atual de cada cartão de crédito
   const creditAccounts = accounts.filter((acc) => acc.type === 'CREDIT');
   const billMetaByAccountId = new Map<
       string,
-      { openBillId: string | null; pastBillIds: Set<string> }
+      { openBillId: string | null; pastBillIds: Set<string>; cycleStartISO: string }
   >();
+
   const creditCardsDraft: Array<{
     acc: PluggyRawAccount;
     bankLabel: string;
     openBillAmount: number | null;
     openBillId: string | null;
     openBillDueDate: string | null;
-    pastBillIds: Set<string>;
   }> = [];
 
   for (const acc of creditAccounts) {
@@ -408,22 +414,31 @@ export async function syncPluggyItem(
         acc.name,
         acc.marketingName
     );
-    const { openBillAmount, openBillId, openBillDueDate, pastBillIds } =
-        await fetchCurrentMonthBill(acc.id, acc.creditData?.balanceDueDate, headers);
-    const pastSet = new Set(pastBillIds);
+    const {
+      openBillAmount,
+      openBillId,
+      openBillDueDate,
+      pastBillIds,
+      latestPastDueISO,
+    } = await fetchCurrentMonthBill(acc.id, acc.creditData?.balanceDueDate, headers);
 
-    billMetaByAccountId.set(acc.id, { openBillId, pastBillIds: pastSet });
+    const pastSet = new Set(pastBillIds);
+    // Início do ciclo aberto: data de fechamento anterior (se houver) ou 1º dia do mês corrente
+    const cycleStartISO =
+        latestPastDueISO && latestPastDueISO < startOfCurrentMonthISO
+            ? latestPastDueISO
+            : startOfCurrentMonthISO;
+
+    billMetaByAccountId.set(acc.id, { openBillId, pastBillIds: pastSet, cycleStartISO });
     creditCardsDraft.push({
       acc,
       bankLabel,
       openBillAmount,
       openBillId,
       openBillDueDate,
-      pastBillIds: pastSet,
     });
   }
 
-  // 4. Buscar nome do usuário para detectar transferências próprias
   const { data: cfgData } = await supabaseAdmin
       .from('finago_config')
       .select('user_name')
@@ -431,7 +446,6 @@ export async function syncPluggyItem(
       .single();
   const firstName = normalizeText(cfgData?.user_name || '').split(' ')[0];
 
-  // 5. Buscar lançamentos já salvos no Finago
   const { data: existingRows } = await supabaseAdmin
       .from('finago_transactions')
       .select('id, amount, date, kind');
@@ -447,7 +461,6 @@ export async function syncPluggyItem(
   }).format(fromDateObj);
 
   const openCycleSumByAccountId = new Map<string, number>();
-  const futureReservedByAccountId = new Map<string, number>();
 
   const rowsToUpsert: Array<{
     id: string;
@@ -480,7 +493,6 @@ export async function syncPluggyItem(
     const pluggyTxs = txJson.results || [];
 
     let cardOpenCycleSum = 0;
-    let cardFutureReserved = 0;
 
     for (const tx of pluggyTxs) {
       const pluggyTxId = `pluggy-${tx.id}`;
@@ -492,36 +504,23 @@ export async function syncPluggyItem(
         timeZone: 'America/Sao_Paulo',
       }).format(rawDate);
 
-      // Se for cartão de crédito, acumula parcelas futuras reservadas e gastos em aberto do ciclo
+      // Soma APENAS compras do ciclo em aberto atual (nunca acc.balance / limite reservado)
       if (acc.type === 'CREDIT' && tx.type === 'DEBIT') {
         const txBillId = tx.creditCardMetadata?.billId || null;
-        const instNum = Number(tx.creditCardMetadata?.installmentNumber || 0);
-        const totalInst = Number(tx.creditCardMetadata?.totalInstallments || 0);
-
-        if (txDate > endOfCurrentMonthISO) {
-          cardFutureReserved += absAmount;
-        } else if (
-            totalInst > 1 &&
-            instNum >= 1 &&
-            instNum < totalInst &&
-            txDate.startsWith(currentMonthPrefix)
-        ) {
-          // Reserva das parcelas dos meses seguintes ainda não lançadas
-          cardFutureReserved += (totalInst - instNum) * absAmount;
-        }
-
-        // Soma compras em aberto que não pertencem à fatura fechada/anterior
         const belongsToPastBill = txBillId ? billMeta?.pastBillIds.has(txBillId) : false;
+        const matchesOpenBill =
+            billMeta?.openBillId && txBillId ? txBillId === billMeta.openBillId : false;
+
         if (
-            !belongsToPastBill &&
-            txDate <= endOfCurrentMonthISO &&
-            txDate >= fromDate
+            matchesOpenBill ||
+            (!belongsToPastBill &&
+                txDate >= (billMeta?.cycleStartISO || startOfCurrentMonthISO) &&
+                txDate <= endOfCurrentMonthISO)
         ) {
           cardOpenCycleSum += absAmount;
         }
       }
 
-      // Ignora transações fora da janela passada ou lançamentos futuros de parcelas
       if (txDate < fromDate || txDate > endOfCurrentMonthISO) continue;
 
       if (
@@ -617,22 +616,14 @@ export async function syncPluggyItem(
     }
 
     if (acc.type === 'CREDIT') {
-      openCycleSumByAccountId.set(acc.id, cardOpenCycleSum);
-      futureReservedByAccountId.set(acc.id, cardFutureReserved);
+      openCycleSumByAccountId.set(acc.id, Number(cardOpenCycleSum.toFixed(2)));
     }
   }
 
-  // Monta metadados finais de cada cartão usando a fatura do mês ou o saldo em aberto do ciclo
   const creditCards: BankCreditCard[] = creditCardsDraft.map(
       ({ acc, bankLabel, openBillAmount, openBillId, openBillDueDate }) => {
         const rawBalance = Math.abs(Number(acc.balance || 0));
-        const futureReserved = futureReservedByAccountId.get(acc.id) || 0;
-        const openCycleTxSum = openCycleSumByAccountId.get(acc.id) || 0;
-
-        // Se a fatura do mês ainda não fechou (openBillAmount == null), usa o saldo em aberto sem parcelas futuras
-        const openCycleWithoutFuture = Math.max(0, rawBalance - futureReserved);
-        const openCycleAmount =
-            openCycleWithoutFuture > 0 ? openCycleWithoutFuture : openCycleTxSum;
+        const openCycleAmount = openCycleSumByAccountId.get(acc.id) ?? 0;
 
         const rawDueISO = acc.creditData?.balanceDueDate
             ? String(acc.creditData.balanceDueDate).slice(0, 10)

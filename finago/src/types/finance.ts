@@ -2,7 +2,7 @@ export type PaymentMethod = 'Cartão' | 'Pix' | 'Débito' | 'Dinheiro';
 
 export type TransactionKind =
     | 'expense'         // Entra no orçamento mensal do Finago
-    | 'invoice_payment' // Quitação de fatura: abate a fatura, sem duplicar no orçamento
+    | 'invoice_payment' // Quitação de fatura: registrada separadamente sem distorcer o total
     | 'transfer';       // Transferência entre contas próprias: fora do total de despesas
 
 export type CategoryType = 'food' | 'transport' | 'market' | 'bills' | 'other';
@@ -25,6 +25,7 @@ export interface BudgetConfig {
     monthlyBudget: number;
     invoiceDueDate: string; // Ex: "5/12"
     initialInvoiceAmount: number;
+    avatarUrl?: string;
 }
 
 export interface BankCreditCard {

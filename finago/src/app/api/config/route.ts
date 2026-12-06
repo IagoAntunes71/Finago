@@ -31,6 +31,7 @@ export async function GET(req: NextRequest) {
         monthlyBudget: Number(data.monthly_budget),
         invoiceDueDate: data.invoice_due_date,
         initialInvoiceAmount: Number(data.initial_invoice_amount),
+        avatarUrl: data.avatar_url || undefined,
     };
 
     return NextResponse.json({ config });
@@ -43,16 +44,26 @@ export async function POST(req: NextRequest) {
 
     const body: BudgetConfig = await req.json();
 
-    const { error } = await supabaseAdmin.from('finago_config').upsert({
+    const payloadWithAvatar = {
         id: 1,
         user_name: body.userName,
         monthly_budget: Number(body.monthlyBudget),
         invoice_due_date: body.invoiceDueDate,
         initial_invoice_amount: Number(body.initialInvoiceAmount || 0),
-    });
+        avatar_url: body.avatarUrl || null,
+    };
+
+    const { error } = await supabaseAdmin.from('finago_config').upsert(payloadWithAvatar);
 
     if (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        const { avatar_url: _ignored, ...fallbackPayload } = payloadWithAvatar;
+        const { error: fallbackError } = await supabaseAdmin
+            .from('finago_config')
+            .upsert(fallbackPayload);
+
+        if (fallbackError) {
+            return NextResponse.json({ error: fallbackError.message }, { status: 500 });
+        }
     }
 
     return NextResponse.json({ ok: true });
