@@ -12,9 +12,9 @@ export interface BankConnection {
 
 function normalizeText(text: string): string {
   return text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
 }
 
 function inferCategory(title: string): CategoryType {
@@ -95,9 +95,49 @@ export async function createPluggyConnectToken(itemId?: string): Promise<string>
   return data.accessToken;
 }
 
+interface PluggyRawTransaction {
+  id: string;
+  amount?: number;
+  date?: string;
+  description?: string;
+  type?: string;
+}
+
+interface PluggyTransactionsV2Response {
+  results?: PluggyRawTransaction[];
+  next?: string | null;
+}
+
+async function fetchAccountTransactionsV2(
+    accountId: string,
+    dateFrom: string,
+    headers: Record<string, string>
+): Promise<PluggyRawTransaction[]> {
+  const allTransactions: PluggyRawTransaction[] = [];
+
+  let nextUrl: string | null =
+      `${PLUGGY_BASE_URL}/v2/transactions?accountId=${encodeURIComponent(accountId)}&dateFrom=${dateFrom}`;
+
+  while (nextUrl) {
+    const txRes: Response = await fetch(nextUrl, { headers });
+    if (!txRes.ok) {
+      const errorBody = await txRes.text().catch(() => '');
+      throw new Error(`Erro ao listar transações Pluggy (${txRes.status}): ${errorBody}`);
+    }
+
+    const txJson: PluggyTransactionsV2Response = await txRes.json();
+    const results = Array.isArray(txJson.results) ? txJson.results : [];
+    allTransactions.push(...results);
+
+    nextUrl = txJson.next ? `${PLUGGY_BASE_URL}/v2/transactions${txJson.next}` : null;
+  }
+
+  return allTransactions;
+}
+
 export async function syncPluggyItem(
-  itemId: string,
-  fallbackConnectorName = 'Banco conectado'
+    itemId: string,
+    fallbackConnectorName = 'Banco conectado'
 ): Promise<{ importedCount: number; accountsCount: number; connectorName: string }> {
   const apiKey = await getPluggyApiKey();
   const headers = { 'X-API-KEY': apiKey };
@@ -108,6 +148,13 @@ export async function syncPluggyItem(
   const connectorName = itemData?.connector?.name || fallbackConnectorName;
   const status = itemData?.status || 'UPDATED';
 
+  // Remove conexões duplicadas antigas do mesmo conector antes de salvar a atual
+  await supabaseAdmin
+      .from('finago_bank_connections')
+      .delete()
+      .eq('connector_name', connectorName)
+      .neq('item_id', itemId);
+
   await supabaseAdmin.from('finago_bank_connections').upsert({
     item_id: itemId,
     connector_name: connectorName,
@@ -117,16 +164,16 @@ export async function syncPluggyItem(
 
   // 2. Buscar nome do usuário para detectar transferências próprias
   const { data: cfgData } = await supabaseAdmin
-    .from('finago_config')
-    .select('user_name')
-    .eq('id', 1)
-    .single();
+      .from('finago_config')
+      .select('user_name')
+      .eq('id', 1)
+      .single();
   const firstName = normalizeText(cfgData?.user_name || '').split(' ')[0];
 
-  // 3. Buscar lançamentos já salvos no Finago (para anti-duplicidade com Apple Pay)
+  // 3. Buscar lançamentos já salvos no Finago (anti-duplicidade com Apple Pay)
   const { data: existingRows } = await supabaseAdmin
-    .from('finago_transactions')
-    .select('id, amount, date, kind');
+      .from('finago_transactions')
+      .select('id, amount, date, kind');
 
   const existingIds = new Set((existingRows || []).map((r) => r.id));
   const manualCandidates = (existingRows || []).filter((r) => !r.id.startsWith('pluggy-'));
@@ -141,7 +188,8 @@ export async function syncPluggyItem(
   const accJson = await accRes.json();
   const accounts = accJson.results || [];
 
-  const fromDateObj = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  // Janela de 60 dias no fuso de Brasília (garante retorno mesmo em contas sandbox)
+  const fromDateObj = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
   const fromDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
   }).format(fromDateObj);
@@ -149,14 +197,7 @@ export async function syncPluggyItem(
   const rowsToUpsert: Transaction[] = [];
 
   for (const acc of accounts) {
-    const txRes = await fetch(
-      `${PLUGGY_BASE_URL}/transactions?accountId=${acc.id}&pageSize=100`,
-      { headers }
-    );
-    if (!txRes.ok) continue;
-
-    const txJson = await txRes.json();
-    const pluggyTxs = txJson.results || [];
+    const pluggyTxs = await fetchAccountTransactionsV2(acc.id, fromDate, headers);
 
     for (const tx of pluggyTxs) {
       const pluggyTxId = `pluggy-${tx.id}`;
@@ -198,8 +239,8 @@ export async function syncPluggyItem(
           kind = 'invoice_payment';
           method = 'Débito';
         } else if (
-          normTitle.includes('mesma titularidade') ||
-          (firstName.length >= 3 && normTitle.includes(firstName) && normTitle.includes('pix'))
+            normTitle.includes('mesma titularidade') ||
+            (firstName.length >= 3 && normTitle.includes(firstName) && normTitle.includes('pix'))
         ) {
           kind = 'transfer';
           method = 'Pix';
@@ -212,11 +253,11 @@ export async function syncPluggyItem(
       if (!existingIds.has(pluggyTxId)) {
         if (kind === 'expense') {
           const duplicateManual = manualCandidates.find(
-            (m) =>
-              !claimedManualIds.has(m.id) &&
-              m.kind === 'expense' &&
-              Math.abs(Number(m.amount) - absAmount) <= 0.05 &&
-              daysBetween(m.date, txDate) <= 2
+              (m) =>
+                  !claimedManualIds.has(m.id) &&
+                  m.kind === 'expense' &&
+                  Math.abs(Number(m.amount) - absAmount) <= 0.05 &&
+                  daysBetween(m.date, txDate) <= 2
           );
           if (duplicateManual) {
             claimedManualIds.add(duplicateManual.id);
@@ -226,9 +267,9 @@ export async function syncPluggyItem(
 
         if (kind === 'invoice_payment') {
           const duplicateInvoice = existingInvoicePayments.find(
-            (inv) =>
-              Math.abs(Number(inv.amount) - absAmount) <= 0.05 &&
-              daysBetween(inv.date, txDate) <= 3
+              (inv) =>
+                  Math.abs(Number(inv.amount) - absAmount) <= 0.05 &&
+                  daysBetween(inv.date, txDate) <= 3
           );
           if (duplicateInvoice) continue;
         }
@@ -249,8 +290,8 @@ export async function syncPluggyItem(
 
   if (rowsToUpsert.length > 0) {
     const { error: upsertError } = await supabaseAdmin
-      .from('finago_transactions')
-      .upsert(rowsToUpsert);
+        .from('finago_transactions')
+        .upsert(rowsToUpsert);
     if (upsertError) {
       throw new Error(`Erro ao salvar no Supabase: ${upsertError.message}`);
     }
