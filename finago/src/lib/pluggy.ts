@@ -265,6 +265,41 @@ export async function discoverPluggyItems(): Promise<void> {
   }
 }
 
+async function fetchAccountTransactions(
+    accountId: string,
+    fromDate: string,
+    headers: Record<string, string>
+): Promise<PluggyRawTransaction[]> {
+  const allTxs: PluggyRawTransaction[] = [];
+  let page = 1;
+  let totalPages = 1;
+
+  while (page <= totalPages && page <= 5) {
+    let res = await fetch(
+        `${PLUGGY_BASE_URL}/transactions?accountId=${accountId}&from=${fromDate}&pageSize=100&page=${page}`,
+        { headers }
+    );
+
+    if (!res.ok && page === 1) {
+      res = await fetch(
+          `${PLUGGY_BASE_URL}/transactions?accountId=${accountId}&pageSize=100&page=${page}`,
+          { headers }
+      );
+    }
+
+    if (!res.ok) break;
+
+    const json: { results?: PluggyRawTransaction[]; totalPages?: number } = await res.json();
+    const results = json.results || [];
+    allTxs.push(...results);
+    totalPages = Number(json.totalPages || 1);
+    if (results.length < 100) break;
+    page += 1;
+  }
+
+  return allTxs;
+}
+
 async function fetchCurrentCycleBill(
     accountId: string,
     balanceDueDate: string | null | undefined,
@@ -340,19 +375,16 @@ async function fetchCurrentCycleBill(
 
     const targetDueISO = balanceDueDate ? String(balanceDueDate).slice(0, 10) : null;
 
-    // 1. Fatura explicitamente marcada como OPEN
     let currentBill = upcomingBills.find(
         (b) => String(b.state || '').toUpperCase() === 'OPEN'
     );
 
-    // 2. Fatura que bate com balanceDueDate da conta
     if (!currentBill && targetDueISO) {
       currentBill = upcomingBills.find(
           (b) => String(b.dueDate || '').slice(0, 10) === targetDueISO
       );
     }
 
-    // 3. Próxima fatura do ciclo atual (mesmo se o vencimento cair no início do mês seguinte)
     if (!currentBill) {
       currentBill = upcomingBills[0];
     }
@@ -453,7 +485,6 @@ export async function syncPluggyItem(
         ? String(acc.creditData.balanceCloseDate).slice(0, 10)
         : null;
 
-    // Calcula janela real do ciclo em aberto (30 dias antes do fechamento atual ou após o fechamento anterior)
     let cycleStartISO = subtractOneMonthISO(todayISO);
     let cycleEndISO = endOfCurrentMonthISO;
 
@@ -529,15 +560,7 @@ export async function syncPluggyItem(
         acc.marketingName
     );
     const billMeta = billMetaByAccountId.get(acc.id);
-
-    const txRes: Response = await fetch(
-        `${PLUGGY_BASE_URL}/transactions?accountId=${acc.id}&from=${fromDate}&pageSize=500`,
-        { headers }
-    );
-    if (!txRes.ok) continue;
-
-    const txJson: { results?: PluggyRawTransaction[] } = await txRes.json();
-    const pluggyTxs = txJson.results || [];
+    const pluggyTxs = await fetchAccountTransactions(acc.id, fromDate, headers);
 
     let cardOpenCycleSum = 0;
 
@@ -555,7 +578,7 @@ export async function syncPluggyItem(
           acc.type === 'CREDIT' &&
           (tx.type === 'DEBIT' || (!tx.type && Number(tx.amount || 0) > 0));
 
-      // Soma APENAS compras do ciclo em aberto atual (sem parcelas de meses futuros e sem usar acc.balance)
+      // Soma APENAS compras do ciclo em aberto atual (sem parcelas futuras e sem usar acc.balance)
       if (isCreditCharge && billMeta) {
         const txBillId = tx.creditCardMetadata?.billId || null;
         const belongsToPastBill = txBillId ? billMeta.pastBillIds.has(txBillId) : false;
