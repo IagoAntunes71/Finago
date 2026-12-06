@@ -268,31 +268,34 @@ export async function createPluggyConnectToken(
   return data.accessToken;
 }
 
-function buildNextPaginationUrl(nextVal: string, currentQuery: string): string {
-  if (nextVal.startsWith('http://') || nextVal.startsWith('https://')) {
-    return nextVal;
-  }
-  if (nextVal.startsWith('/')) {
-    return `${PLUGGY_BASE_URL}${nextVal}`;
-  }
-  if (nextVal.startsWith('?')) {
-    return `${PLUGGY_BASE_URL}/v2/transactions${nextVal}`;
-  }
-  const baseUrl = new URL(`${PLUGGY_BASE_URL}/v2/transactions${currentQuery}`);
-  baseUrl.searchParams.set('page', nextVal);
-  return baseUrl.toString();
-}
-
 async function fetchAccountTransactions(
     accountId: string,
     headers: Record<string, string>,
     fromDateISO?: string
 ): Promise<{ transactions: PluggyRawTransaction[]; truncated: boolean }> {
   const allTxs: PluggyRawTransaction[] = [];
-  const query = fromDateISO
-      ? `?accountId=${encodeURIComponent(accountId)}&from=${encodeURIComponent(fromDateISO)}&pageSize=500`
-      : `?accountId=${encodeURIComponent(accountId)}&pageSize=500`;
-  let nextUrl: string | null = `${PLUGGY_BASE_URL}/v2/transactions${query}`;
+  const endpoints = [
+    `${PLUGGY_BASE_URL}/transactions`,
+    `${PLUGGY_BASE_URL}/v2/transactions`,
+  ];
+
+  const buildQuery = (includeFrom: boolean, page?: number) => {
+    const params = new URLSearchParams();
+    params.set('accountId', accountId);
+    if (includeFrom && fromDateISO) {
+      params.set('from', fromDateISO);
+    }
+    params.set('pageSize', '500');
+    if (typeof page === 'number' && page > 1) {
+      params.set('page', String(page));
+    }
+    return `?${params.toString()}`;
+  };
+
+  let activeBaseUrl = endpoints[0];
+  let includeFrom = Boolean(fromDateISO);
+  let query = buildQuery(includeFrom);
+  let nextUrl: string | null = `${activeBaseUrl}${query}`;
   const visited = new Set<string>();
   let pages = 0;
   let truncated = false;
@@ -306,33 +309,75 @@ async function fetchAccountTransactions(
       break;
     }
     visited.add(nextUrl);
-    pages += 1;
 
     const res = await fetch(nextUrl, { headers });
     if (!res.ok) {
-      if (pages === 1 && fromDateISO) {
-        // Fallback caso o endpoint não aceite parâmetro `from`
-        return fetchAccountTransactions(accountId, headers, undefined);
+      const errBody = await res.text().catch(() => '');
+      console.error(
+          `[pluggy] Erro ao listar transações (${res.status}) em ${nextUrl}:`,
+          errBody.slice(0, 400)
+      );
+
+      // Na primeira página, tenta alternativas de query (`from` / `pageSize`) ou endpoint (`/transactions` vs `/v2/transactions`)
+      if (pages === 0 && includeFrom) {
+        includeFrom = false;
+        query = buildQuery(false);
+        nextUrl = `${activeBaseUrl}${query}`;
+        continue;
       }
+
+      if (pages === 0 && activeBaseUrl === endpoints[0]) {
+        activeBaseUrl = endpoints[1];
+        includeFrom = Boolean(fromDateISO);
+        query = buildQuery(includeFrom);
+        nextUrl = `${activeBaseUrl}${query}`;
+        continue;
+      }
+
+      if (pages === 0 && !includeFrom && activeBaseUrl === endpoints[1]) {
+        query = `?accountId=${encodeURIComponent(accountId)}`;
+        nextUrl = `${activeBaseUrl}${query}`;
+        activeBaseUrl = endpoints[0];
+        continue;
+      }
+
       throw new Error(`Erro ao listar transações Pluggy (${res.status})`);
     }
-    const data: { results?: PluggyRawTransaction[]; next?: string | null; totalPages?: number; page?: number } =
-        await res.json();
+
+    pages += 1;
+    const data: {
+      results?: PluggyRawTransaction[];
+      next?: string | null;
+      totalPages?: number;
+      page?: number;
+    } = await res.json();
+
     if (!Array.isArray(data.results)) {
       throw new Error('Resposta inválida de transações Pluggy');
     }
     allTxs.push(...data.results);
 
     if (data.next && typeof data.next === 'string' && data.next.trim().length > 0) {
-      nextUrl = buildNextPaginationUrl(data.next.trim(), query);
+      const rawNext = data.next.trim();
+      if (rawNext.startsWith('http://') || rawNext.startsWith('https://')) {
+        nextUrl = rawNext;
+      } else if (rawNext.startsWith('/')) {
+        nextUrl = `${PLUGGY_BASE_URL}${rawNext}`;
+      } else if (rawNext.startsWith('?')) {
+        nextUrl = `${activeBaseUrl}${rawNext}`;
+      } else {
+        const u = new URL(`${activeBaseUrl}${query}`);
+        u.searchParams.set('page', rawNext);
+        nextUrl = u.toString();
+      }
     } else if (
         typeof data.totalPages === 'number' &&
         typeof data.page === 'number' &&
         data.page < data.totalPages
     ) {
-      const nextPageUrl = new URL(`${PLUGGY_BASE_URL}/v2/transactions${query}`);
-      nextPageUrl.searchParams.set('page', String(data.page + 1));
-      nextUrl = nextPageUrl.toString();
+      const u = new URL(`${activeBaseUrl}${query}`);
+      u.searchParams.set('page', String(data.page + 1));
+      nextUrl = u.toString();
     } else {
       nextUrl = null;
     }
@@ -989,8 +1034,6 @@ export async function syncPluggyItem(
               let paymentConfirmed = false;
 
               if (state === 'PAID' && paidAmount === 0 && originalAmount > 0) {
-                // Marcada como PAID pela instituição, mas sem lançamento de pagamento detalhado vinculado
-                paidAmount: originalAmount;
                 status = 'PENDENTE_CONFIRMACAO';
                 paymentConfirmed = false;
               } else if (paidAmount >= originalAmount && originalAmount > 0) {
@@ -1010,7 +1053,7 @@ export async function syncPluggyItem(
                 dueDateShort: formatPluggyShortDate(dueISO) || dueISO,
                 dueMonth: dueISO ? dueISO.slice(0, 7) : '',
                 originalAmount,
-                paidAmount: paymentConfirmed ? paidAmount : paidAmount,
+                paidAmount,
                 status,
                 paymentConfirmed,
               };
