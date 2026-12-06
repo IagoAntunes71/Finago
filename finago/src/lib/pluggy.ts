@@ -176,7 +176,7 @@ function inferCategory(
 
   const billsKeywords = [
     'energia', 'enel', 'coelba', 'cemig', 'light', 'agua', 'sabesp', 'embasa',
-    'internet', 'vivo', 'claro', 'tim', 'oi ', 'aluguel', 'condominio', 'iptu',
+    'internet', 'vivo', 'claro', 'tim ', 'oi ', 'aluguel', 'condominio', 'iptu',
     'netflix', 'spotify', 'youtube', 'amazon prime', 'disney', 'icloud',
     'apple.com/bill', 'google', 'academia', 'smart fit', 'bluefit', 'seguro',
     'plano de saude', 'unimed', 'amil', 'faculdade', 'escola', 'boleto',
@@ -303,7 +303,9 @@ async function fetchCurrentCycleBill(
   nextOpenBillAmount: number | null;
   nextOpenBillId: string | null;
   nextOpenBillDueDate: string | null;
+  nextOpenBillDueISO: string | null;
   pastBillIds: string[];
+  futureBillIds: string[];
   latestPastDueISO: string | null;
   billsCount: number;
 }> {
@@ -314,7 +316,9 @@ async function fetchCurrentCycleBill(
     nextOpenBillAmount: null,
     nextOpenBillId: null,
     nextOpenBillDueDate: null,
+    nextOpenBillDueISO: null,
     pastBillIds: [],
+    futureBillIds: [],
     latestPastDueISO: null,
     billsCount: 0,
   };
@@ -379,7 +383,12 @@ async function fetchCurrentCycleBill(
       currentBill = upcomingBills[0];
     }
 
-    const nextBill = upcomingBills.find((b) => b.id !== currentBill?.id) || null;
+    const remainingUpcoming = upcomingBills.filter((b) => b.id !== currentBill?.id);
+    const nextBill = remainingUpcoming[0] || null;
+    const futureBillIds = remainingUpcoming
+        .slice(1)
+        .map((b) => b.id)
+        .filter(Boolean);
 
     const rawTotal = Math.abs(Number(currentBill.totalAmount || 0));
     const nextRawTotal = nextBill ? Math.abs(Number(nextBill.totalAmount || 0)) : 0;
@@ -391,7 +400,9 @@ async function fetchCurrentCycleBill(
       nextOpenBillAmount: nextRawTotal > 0 ? nextRawTotal : null,
       nextOpenBillId: nextBill?.id || null,
       nextOpenBillDueDate: formatPluggyShortDate(nextBill?.dueDate),
+      nextOpenBillDueISO: nextBill?.dueDate ? String(nextBill.dueDate).slice(0, 10) : null,
       pastBillIds,
+      futureBillIds,
       latestPastDueISO,
       billsCount: bills.length,
     };
@@ -477,12 +488,12 @@ export async function syncPluggyItem(
       string,
       {
         openBillId: string | null;
-        openBillAmount: number | null;
         nextOpenBillId: string | null;
         pastBillIds: Set<string>;
+        futureBillIds: Set<string>;
         cycleStartISO: string;
         cycleEndISO: string;
-        rawCloseISO: string | null;
+        nextCycleEndISO: string;
       }
   >();
 
@@ -511,7 +522,9 @@ export async function syncPluggyItem(
       nextOpenBillAmount,
       nextOpenBillId,
       nextOpenBillDueDate,
+      nextOpenBillDueISO,
       pastBillIds,
+      futureBillIds,
       latestPastDueISO,
       billsCount,
     } = await fetchCurrentCycleBill(
@@ -521,7 +534,6 @@ export async function syncPluggyItem(
         headers
     );
 
-    const pastSet = new Set(pastBillIds);
     const rawCloseISO = acc.creditData?.balanceCloseDate
         ? String(acc.creditData.balanceCloseDate).slice(0, 10)
         : null;
@@ -542,14 +554,16 @@ export async function syncPluggyItem(
       cycleEndISO = addOneMonthISO(latestPastDueISO);
     }
 
+    const nextCycleEndISO = nextOpenBillDueISO || addOneMonthISO(cycleEndISO);
+
     billMetaByAccountId.set(acc.id, {
       openBillId,
-      openBillAmount,
       nextOpenBillId,
-      pastBillIds: pastSet,
+      pastBillIds: new Set(pastBillIds),
+      futureBillIds: new Set(futureBillIds),
       cycleStartISO,
       cycleEndISO,
-      rawCloseISO,
+      nextCycleEndISO,
     });
 
     creditCardsDraft.push({
@@ -643,22 +657,25 @@ export async function syncPluggyItem(
       if (isCreditCharge && billMeta) {
         const txBillId = tx.creditCardMetadata?.billId || null;
         const belongsToPastBill = txBillId ? billMeta.pastBillIds.has(txBillId) : false;
+        const belongsToFutureBill = txBillId ? billMeta.futureBillIds.has(txBillId) : false;
 
-        if (!belongsToPastBill) {
+        if (!belongsToPastBill && !belongsToFutureBill) {
           if (billMeta.openBillId) {
-            // Já existe fatura fechada atual (ex.: 11/12):
-            // Só entra nela o que tem o mesmo billId; compras novas (billId null ou próximo) vão para a nova fatura em aberto
             if (txBillId === billMeta.openBillId) {
               cardOpenCycleSum += absAmount;
-            } else {
+            } else if (
+                (billMeta.nextOpenBillId && txBillId === billMeta.nextOpenBillId) ||
+                (!txBillId &&
+                    txDate >= billMeta.cycleStartISO &&
+                    txDate <= billMeta.nextCycleEndISO)
+            ) {
               cardNextCycleSum += absAmount;
             }
-          } else {
-            // Fatura do ciclo atual ainda está aberta (sem fechamento):
-            // Tudo do ciclo corrente entra na fatura em aberto
-            if (txDate >= billMeta.cycleStartISO) {
-              cardOpenCycleSum += absAmount;
-            }
+          } else if (
+              txDate >= billMeta.cycleStartISO &&
+              txDate <= billMeta.cycleEndISO
+          ) {
+            cardOpenCycleSum += absAmount;
           }
         }
       }
@@ -774,33 +791,14 @@ export async function syncPluggyItem(
          billsCount,
        }) => {
         const rawBalance = Math.abs(Number(acc.balance || 0));
-        const txOpenCycle = openCycleSumByAccountId.get(acc.id) ?? 0;
+        const openCycleAmount = openCycleSumByAccountId.get(acc.id) ?? 0;
         const txNextCycle = nextCycleSumByAccountId.get(acc.id) ?? 0;
         const rawTxCount = rawTxCountByAccountId.get(acc.id) ?? 0;
         const prevCard = previousCardsMap.get(acc.id);
 
-        // Quando não há fatura fechada pendente, o saldo da conta de crédito na Pluggy (rawBalance)
-        // já reflete o total atualmente em aberto
-        const resolvedOpenCycle =
-            openBillAmount === null
-                ? Number(Math.max(txOpenCycle, rawBalance).toFixed(2))
-                : txOpenCycle;
-
-        // Quando há fatura fechada pendente (ex.: 11/12), a diferença entre rawBalance e openBillAmount
-        // ou a soma dos lançamentos pós-fechamento traz o valor exato da nova fatura em aberto
-        const balanceDeltaAfterClosed =
-            openBillAmount !== null && rawBalance > openBillAmount
-                ? Number((rawBalance - openBillAmount).toFixed(2))
-                : 0;
-
         const resolvedNextCycle = Number(
-            Math.max(txNextCycle, nextOpenBillAmount ?? 0, balanceDeltaAfterClosed).toFixed(2)
+            Math.max(txNextCycle, nextOpenBillAmount ?? 0).toFixed(2)
         );
-
-        const hasAutomaticData =
-            (openBillAmount !== null && openBillAmount > 0) ||
-            resolvedOpenCycle > 0 ||
-            resolvedNextCycle > 0;
 
         const rawDueISO = acc.creditData?.balanceDueDate
             ? String(acc.creditData.balanceDueDate).slice(0, 10)
@@ -818,11 +816,11 @@ export async function syncPluggyItem(
           balance: rawBalance,
           openBillAmount,
           openBillId,
-          openCycleAmount: resolvedOpenCycle,
+          openCycleAmount,
           nextOpenBillAmount,
           nextDueDate: nextOpenBillDueDate || 'Em aberto',
           nextCycleAmount: resolvedNextCycle,
-          manualOpenAmount: hasAutomaticData ? null : (prevCard?.manualOpenAmount ?? null),
+          manualOpenAmount: prevCard?.manualOpenAmount ?? null,
           rawBillsCount: billsCount,
           rawTxCount,
           creditLimit:
