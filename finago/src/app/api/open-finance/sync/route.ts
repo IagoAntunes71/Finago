@@ -19,35 +19,30 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
   }
 
-  try {
-    const { searchParams } = new URL(req.url);
-    const onlyList = searchParams.get('onlyList') === '1';
+  const { searchParams } = new URL(req.url);
+  const onlyList = searchParams.get('onlyList') === '1';
 
-    const { data: connections } = await supabaseAdmin
-        .from('finago_bank_connections')
-        .select('*')
-        .order('created_at', { ascending: false });
+  const { data: connections } = await supabaseAdmin
+      .from('finago_bank_connections')
+      .select('*')
+      .order('created_at', { ascending: false });
 
-    if (onlyList) {
-      return NextResponse.json({ connections: connections || [] });
-    }
-
-    const results = [];
-    for (const conn of connections || []) {
-      const res = await syncPluggyItem(conn.item_id, conn.connector_name);
-      results.push(res);
-    }
-
-    const { data: updatedConnections } = await supabaseAdmin
-        .from('finago_bank_connections')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-    return NextResponse.json({ ok: true, results, connections: updatedConnections || [] });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Erro na sincronização';
-    return NextResponse.json({ error: message }, { status: 500 });
+  if (onlyList) {
+    return NextResponse.json({ connections: connections || [] });
   }
+
+  const results = [];
+  for (const conn of connections || []) {
+    const res = await syncPluggyItem(conn.item_id, conn.connector_name);
+    results.push(res);
+  }
+
+  const { data: updatedConnections } = await supabaseAdmin
+      .from('finago_bank_connections')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+  return NextResponse.json({ ok: true, results, connections: updatedConnections || [] });
 }
 
 export async function POST(req: NextRequest) {

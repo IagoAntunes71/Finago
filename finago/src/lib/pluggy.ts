@@ -1,13 +1,38 @@
 import { supabaseAdmin } from '@/lib/supabase';
-import { CategoryType, PaymentMethod, Transaction, TransactionKind } from '@/types/finance';
+import {
+  BankConnection,
+  BankCreditCard,
+  CategoryType,
+  PaymentMethod,
+  Transaction,
+  TransactionKind,
+} from '@/types/finance';
 
 const PLUGGY_BASE_URL = 'https://api.pluggy.ai';
 
-export interface BankConnection {
-  item_id: string;
-  connector_name: string;
-  status: string;
-  last_sync_at: string | null;
+export type { BankConnection };
+
+interface PluggyRawAccount {
+  id: string;
+  type?: string;
+  name?: string;
+  balance?: number;
+  creditData?: {
+    level?: string | null;
+    brand?: string | null;
+    balanceCloseDate?: string | null;
+    balanceDueDate?: string | null;
+    availableCreditLimit?: number | null;
+    creditLimit?: number | null;
+  } | null;
+}
+
+interface PluggyRawTransaction {
+  id: string;
+  amount?: number;
+  date?: string;
+  description?: string;
+  type?: string;
 }
 
 function normalizeText(text: string): string {
@@ -62,6 +87,14 @@ function daysBetween(dateA: string, dateB: string): number {
   return Math.abs(Math.round((a - b) / (1000 * 60 * 60 * 24)));
 }
 
+function formatPluggyShortDate(rawDate?: string | null): string | null {
+  if (!rawDate) return null;
+  const isoDate = String(rawDate).slice(0, 10);
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return null;
+  return `${Number(parts[2])}/${Number(parts[1])}`;
+}
+
 export async function getPluggyApiKey(): Promise<string> {
   const clientId = process.env.PLUGGY_CLIENT_ID;
   const clientSecret = process.env.PLUGGY_CLIENT_SECRET;
@@ -104,50 +137,15 @@ export async function createPluggyConnectToken(itemId?: string): Promise<string>
   return data.accessToken;
 }
 
-interface PluggyRawTransaction {
-  id: string;
-  amount?: number;
-  date?: string;
-  description?: string;
-  type?: string;
-}
-
-interface PluggyTransactionsV2Response {
-  results?: PluggyRawTransaction[];
-  next?: string | null;
-}
-
-async function fetchAccountTransactionsV2(
-    accountId: string,
-    dateFrom: string,
-    headers: Record<string, string>
-): Promise<PluggyRawTransaction[]> {
-  const allTransactions: PluggyRawTransaction[] = [];
-
-  let nextUrl: string | null =
-      `${PLUGGY_BASE_URL}/v2/transactions?accountId=${encodeURIComponent(accountId)}&dateFrom=${dateFrom}`;
-
-  while (nextUrl) {
-    const txRes: Response = await fetch(nextUrl, { headers });
-    if (!txRes.ok) {
-      const errorBody = await txRes.text().catch(() => '');
-      throw new Error(`Erro ao listar transações Pluggy (${txRes.status}): ${errorBody}`);
-    }
-
-    const txJson: PluggyTransactionsV2Response = await txRes.json();
-    const results = Array.isArray(txJson.results) ? txJson.results : [];
-    allTransactions.push(...results);
-
-    nextUrl = txJson.next ? `${PLUGGY_BASE_URL}/v2/transactions${txJson.next}` : null;
-  }
-
-  return allTransactions;
-}
-
 export async function syncPluggyItem(
     itemId: string,
     fallbackConnectorName = 'Banco conectado'
-): Promise<{ importedCount: number; accountsCount: number; connectorName: string }> {
+): Promise<{
+  importedCount: number;
+  accountsCount: number;
+  connectorName: string;
+  creditCards: BankCreditCard[];
+}> {
   const apiKey = await getPluggyApiKey();
   const headers = { 'X-API-KEY': apiKey };
 
@@ -157,21 +155,52 @@ export async function syncPluggyItem(
   const connectorName = itemData?.connector?.name || fallbackConnectorName;
   const status = itemData?.status || 'UPDATED';
 
-  // Remove conexões duplicadas antigas do mesmo conector antes de salvar a atual
-  await supabaseAdmin
-      .from('finago_bank_connections')
-      .delete()
-      .eq('connector_name', connectorName)
-      .neq('item_id', itemId);
+  // 2. Buscar contas vinculadas ao Item (Conta Corrente e Cartão de Crédito)
+  const accRes = await fetch(`${PLUGGY_BASE_URL}/accounts?itemId=${itemId}`, { headers });
+  if (!accRes.ok) {
+    throw new Error(`Erro ao listar contas Pluggy (${accRes.status})`);
+  }
+  const accJson = await accRes.json();
+  const accounts: PluggyRawAccount[] = accJson.results || [];
 
-  await supabaseAdmin.from('finago_bank_connections').upsert({
+  // Mapear cartões de crédito e saldo oficial da fatura de cada cartão deste banco
+  const creditCards: BankCreditCard[] = accounts
+      .filter((acc) => acc.type === 'CREDIT')
+      .map((acc) => ({
+        accountId: acc.id,
+        name: acc.name || `Cartão ${connectorName}`,
+        balance: Math.abs(Number(acc.balance || 0)),
+        creditLimit:
+            acc.creditData?.creditLimit != null ? Number(acc.creditData.creditLimit) : null,
+        availableCreditLimit:
+            acc.creditData?.availableCreditLimit != null
+                ? Number(acc.creditData.availableCreditLimit)
+                : null,
+        dueDate: formatPluggyShortDate(acc.creditData?.balanceDueDate),
+        closeDate: formatPluggyShortDate(acc.creditData?.balanceCloseDate),
+        brand: acc.creditData?.brand || null,
+        level: acc.creditData?.level || null,
+      }));
+
+  // Salvar/atualizar conexão com os cartões encontrados (com fallback caso coluna ainda não exista)
+  const { error: connErr } = await supabaseAdmin.from('finago_bank_connections').upsert({
     item_id: itemId,
     connector_name: connectorName,
     status,
     last_sync_at: new Date().toISOString(),
+    credit_cards: creditCards,
   });
 
-  // 2. Buscar nome do usuário para detectar transferências próprias
+  if (connErr) {
+    await supabaseAdmin.from('finago_bank_connections').upsert({
+      item_id: itemId,
+      connector_name: connectorName,
+      status,
+      last_sync_at: new Date().toISOString(),
+    });
+  }
+
+  // 3. Buscar nome do usuário para detectar transferências próprias
   const { data: cfgData } = await supabaseAdmin
       .from('finago_config')
       .select('user_name')
@@ -179,7 +208,7 @@ export async function syncPluggyItem(
       .single();
   const firstName = normalizeText(cfgData?.user_name || '').split(' ')[0];
 
-  // 3. Buscar lançamentos já salvos no Finago (anti-duplicidade com Apple Pay)
+  // 4. Buscar lançamentos já salvos no Finago (para anti-duplicidade com Apple Pay)
   const { data: existingRows } = await supabaseAdmin
       .from('finago_transactions')
       .select('id, amount, date, kind');
@@ -189,24 +218,33 @@ export async function syncPluggyItem(
   const claimedManualIds = new Set<string>();
   const existingInvoicePayments = (existingRows || []).filter((r) => r.kind === 'invoice_payment');
 
-  // 4. Buscar contas vinculadas ao Item (Conta Corrente e Cartão de Crédito)
-  const accRes = await fetch(`${PLUGGY_BASE_URL}/accounts?itemId=${itemId}`, { headers });
-  if (!accRes.ok) {
-    throw new Error(`Erro ao listar contas Pluggy (${accRes.status})`);
-  }
-  const accJson = await accRes.json();
-  const accounts = accJson.results || [];
-
-  // Janela de 60 dias no fuso de Brasília (garante retorno mesmo em contas sandbox)
-  const fromDateObj = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+  const fromDateObj = new Date(Date.now() - 35 * 24 * 60 * 60 * 1000);
   const fromDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
   }).format(fromDateObj);
 
-  const rowsToUpsert: Transaction[] = [];
+  const rowsToUpsert: Array<{
+    id: string;
+    title: string;
+    amount: number;
+    method: PaymentMethod;
+    kind: TransactionKind;
+    category: CategoryType;
+    date: string;
+    time: string;
+    bank_name: string;
+    item_id: string;
+  }> = [];
 
   for (const acc of accounts) {
-    const pluggyTxs = await fetchAccountTransactionsV2(acc.id, fromDate, headers);
+    const txRes: Response = await fetch(
+        `${PLUGGY_BASE_URL}/transactions?accountId=${acc.id}&pageSize=100`,
+        { headers }
+    );
+    if (!txRes.ok) continue;
+
+    const txJson: { results?: PluggyRawTransaction[] } = await txRes.json();
+    const pluggyTxs = txJson.results || [];
 
     for (const tx of pluggyTxs) {
       const pluggyTxId = `pluggy-${tx.id}`;
@@ -244,7 +282,11 @@ export async function syncPluggyItem(
       } else {
         if (tx.type === 'CREDIT') continue;
 
-        if (/pagamento\s*(de\s*)?fatura|pagto\s*fatura|fatura\s*cartao|pagamento\s*cartao/.test(normTitle)) {
+        if (
+            /pagamento\s*(de\s*)?fatura|pagto\s*fatura|fatura\s*cartao|pagamento\s*cartao/.test(
+                normTitle
+            )
+        ) {
           kind = 'invoice_payment';
           method = 'Débito';
         } else if (
@@ -293,6 +335,8 @@ export async function syncPluggyItem(
         category: inferCategory(cleanTitle),
         date: txDate,
         time: txTime,
+        bank_name: connectorName,
+        item_id: itemId,
       });
     }
   }
@@ -301,8 +345,16 @@ export async function syncPluggyItem(
     const { error: upsertError } = await supabaseAdmin
         .from('finago_transactions')
         .upsert(rowsToUpsert);
+
     if (upsertError) {
-      throw new Error(`Erro ao salvar no Supabase: ${upsertError.message}`);
+      // Fallback caso bank_name/item_id ainda não tenham sido adicionados no Supabase
+      const fallbackRows = rowsToUpsert.map(({ bank_name: _b, item_id: _i, ...rest }) => rest);
+      const { error: fallbackError } = await supabaseAdmin
+          .from('finago_transactions')
+          .upsert(fallbackRows);
+      if (fallbackError) {
+        throw new Error(`Erro ao salvar no Supabase: ${fallbackError.message}`);
+      }
     }
   }
 
@@ -310,5 +362,6 @@ export async function syncPluggyItem(
     importedCount: rowsToUpsert.length,
     accountsCount: accounts.length,
     connectorName,
+    creditCards,
   };
 }

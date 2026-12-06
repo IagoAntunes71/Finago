@@ -31,8 +31,10 @@ import {
   Check,
   AlertCircle,
   Sparkles,
+  ChevronDown,
 } from 'lucide-react';
 import {
+  BankConnection,
   BudgetConfig,
   CategoryType,
   PaymentMethod,
@@ -50,6 +52,8 @@ const API_TOKEN = process.env.NEXT_PUBLIC_FINAGO_TOKEN || '';
 
 const SPRING_SNAPPY = { type: 'spring' as const, stiffness: 380, damping: 30 };
 const SPRING_GENTLE = { type: 'spring' as const, stiffness: 280, damping: 28 };
+
+const BANK_ACCENT_COLORS = ['#22C55E', '#38BDF8', '#A78BFA', '#F59E0B', '#F472B6'];
 
 const DEFAULT_CONFIG: BudgetConfig = {
   userName: 'Iago',
@@ -70,18 +74,23 @@ interface DateInfo {
   greeting: string;
 }
 
-interface BankConnection {
-  item_id: string;
-  connector_name: string;
-  status: string;
-  last_sync_at: string | null;
-}
-
 interface ToastMessage {
   id: string;
   title: string;
   subtitle?: string;
   variant: 'success' | 'error' | 'info';
+}
+
+interface BankInvoiceSummary {
+  itemId: string;
+  bankName: string;
+  color: string;
+  invoiceAmount: number;
+  creditLimit: number | null;
+  availableLimit: number | null;
+  dueDate: string;
+  cardNames: string[];
+  cardTransactions: Transaction[];
 }
 
 const CATEGORY_META: Record<
@@ -202,7 +211,7 @@ function SplitCurrencyTicker({
                                size = 'hero',
                              }: {
   value: number;
-  size?: 'hero' | 'bento' | 'card';
+  size?: 'hero' | 'bento' | 'card' | 'compact';
 }) {
   const spring = useSpring(value, { stiffness: 120, damping: 24, mass: 0.8 });
   const [parts, setParts] = useState(() => {
@@ -257,6 +266,20 @@ function SplitCurrencyTicker({
           {parts.integer}
         </span>
           <span className="text-base font-semibold text-[#9CA8A0]">,{parts.cents}</span>
+        </div>
+    );
+  }
+
+  if (size === 'compact') {
+    return (
+        <div className="flex items-baseline gap-0.5 font-mono tabular-nums">
+        <span className="text-[11px] font-medium text-[#9CA8A0]">
+          {parts.isNeg ? '-R$' : 'R$'}
+        </span>
+          <span className="text-lg font-bold leading-none tracking-tight text-[#F5F7F5]">
+          {parts.integer}
+        </span>
+          <span className="text-xs font-semibold text-[#9CA8A0]">,{parts.cents}</span>
         </div>
     );
   }
@@ -403,11 +426,10 @@ function SwipeableTransactionRow({
           transition={{ ...SPRING_SNAPPY, delay: Math.min(index * 0.04, 0.32) }}
           className="relative overflow-hidden border-b border-white/[0.05] last:border-b-0"
       >
-        {/* Fundo de exclusão revelado ao deslizar */}
         <div className="absolute inset-y-1.5 right-1 flex items-center justify-end">
           <button
               onClick={() => onDelete(tx.id)}
-              className="flex h-full items-center gap-1.5 rounded-xl bg-rose-500/15 px-3.5 text-xs font-semibold text-rose-400 border border-rose-500/25 transition hover:bg-rose-500/25 active:scale-95"
+              className="flex h-full items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/15 px-3.5 text-xs font-semibold text-rose-400 transition hover:bg-rose-500/25 active:scale-95"
               aria-label="Confirmar exclusão"
           >
             <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -415,7 +437,6 @@ function SwipeableTransactionRow({
           </button>
         </div>
 
-        {/* Camada frontal arrastável */}
         <motion.div
             drag="x"
             dragConstraints={{ left: -88, right: 0 }}
@@ -465,6 +486,12 @@ function SwipeableTransactionRow({
                         : tx.method}
               </span>
 
+                {tx.bankName && (
+                    <span className="rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-medium text-[#9CA8A0]">
+                  {tx.bankName}
+                </span>
+                )}
+
                 {tx.kind === 'expense' && (
                     <span
                         className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-medium ${catMeta.badgeBg} ${catMeta.badgeText} ${catMeta.badgeBorder}`}
@@ -509,6 +536,7 @@ export default function FinagoApp() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [listFilter, setListFilter] = useState<'month' | 'today'>('month');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<CategoryType | null>(null);
+  const [expandedBankId, setExpandedBankId] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [syncing, setSyncing] = useState(true);
@@ -527,6 +555,7 @@ export default function FinagoApp() {
   const [method, setMethod] = useState<PaymentMethod>('Cartão');
   const [kind, setKind] = useState<TransactionKind>('expense');
   const [category, setCategory] = useState<CategoryType>('food');
+  const [selectedBankItemId, setSelectedBankItemId] = useState<string>('');
 
   const toastTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
@@ -641,7 +670,6 @@ export default function FinagoApp() {
             ? Math.min(100, Math.max(0, (totalSpent / config.monthlyBudget) * 100))
             : 0;
 
-    // Marcador de ritmo ideal até hoje no calendário
     const idealPacePercent = Math.min(
         100,
         Math.max(4, (dateInfo.dayOfMonth / Math.max(1, dateInfo.lastDayOfMonth)) * 100)
@@ -651,7 +679,6 @@ export default function FinagoApp() {
     const todayExpenses = monthExpenses.filter((t) => t.date === dateInfo.todayISO);
     const spentToday = todayExpenses.reduce((acc, t) => acc + t.amount, 0);
 
-    // Série dos últimos 7 dias para o Sparkline
     const sparklineValues: number[] = [];
     if (dateInfo.todayISO) {
       const baseTime = new Date(`${dateInfo.todayISO}T12:00:00Z`).getTime();
@@ -666,14 +693,113 @@ export default function FinagoApp() {
       sparklineValues.push(0, 0, 0, 0, 0, 0, 0);
     }
 
+    // Cálculo consolidado e detalhado por banco conectado
+    const bankInvoices: BankInvoiceSummary[] = connections.map((conn, idx) => {
+      const color = BANK_ACCENT_COLORS[idx % BANK_ACCENT_COLORS.length];
+      const cards = Array.isArray(conn.credit_cards) ? conn.credit_cards : [];
+
+      const bankCardTransactions = monthTransactions.filter(
+          (t) =>
+              (t.itemId === conn.item_id || t.bankName === conn.connector_name) &&
+              (t.method === 'Cartão' || t.kind === 'invoice_payment')
+      );
+
+      const bankCardCharges = bankCardTransactions
+          .filter((t) => t.kind === 'expense' && t.method === 'Cartão')
+          .reduce((sum, t) => sum + t.amount, 0);
+
+      const bankInvoicePayments = bankCardTransactions
+          .filter((t) => t.kind === 'invoice_payment')
+          .reduce((sum, t) => sum + t.amount, 0);
+
+      const computedFromTxs = Math.max(0, bankCardCharges - bankInvoicePayments);
+      const pluggyOfficialBalance = cards.reduce((sum, c) => sum + Number(c.balance || 0), 0);
+
+      // Usa o saldo oficial da fatura do Open Finance se disponível; se estiver 0 mas houver compras importadas no mês, usa o calculado
+      const invoiceAmount =
+          pluggyOfficialBalance > 0 ? pluggyOfficialBalance : computedFromTxs;
+
+      const totalLimit = cards.reduce(
+          (sum, c) => (c.creditLimit != null ? sum + Number(c.creditLimit) : sum),
+          0
+      );
+      const hasLimit = cards.some((c) => c.creditLimit != null && c.creditLimit > 0);
+
+      const totalAvailable = cards.reduce(
+          (sum, c) =>
+              c.availableCreditLimit != null ? sum + Number(c.availableCreditLimit) : sum,
+          0
+      );
+      const hasAvailable = cards.some((c) => c.availableCreditLimit != null);
+
+      const cardDueDate =
+          cards.find((c) => Boolean(c.dueDate))?.dueDate || config.invoiceDueDate;
+
+      return {
+        itemId: conn.item_id,
+        bankName: conn.connector_name,
+        color,
+        invoiceAmount,
+        creditLimit: hasLimit ? totalLimit : null,
+        availableLimit: hasAvailable ? totalAvailable : null,
+        dueDate: cardDueDate,
+        cardNames: cards.map((c) => c.name),
+        cardTransactions: bankCardTransactions,
+      };
+    });
+
+    // Compras no cartão sem banco vinculado (ex.: lançamentos manuais antigos ou Apple Pay sem banco selecionado)
+    const connectedIds = new Set(connections.map((c) => c.item_id));
+    const connectedNames = new Set(connections.map((c) => c.connector_name));
+    const unlinkedCardTxs = monthTransactions.filter(
+        (t) =>
+            (!t.itemId || !connectedIds.has(t.itemId)) &&
+            (!t.bankName || !connectedNames.has(t.bankName)) &&
+            (t.method === 'Cartão' || t.kind === 'invoice_payment')
+    );
+
+    const unlinkedCharges = unlinkedCardTxs
+        .filter((t) => t.kind === 'expense' && t.method === 'Cartão')
+        .reduce((sum, t) => sum + t.amount, 0);
+    const unlinkedPayments = unlinkedCardTxs
+        .filter((t) => t.kind === 'invoice_payment')
+        .reduce((sum, t) => sum + t.amount, 0);
+    const unlinkedInvoiceAmount = Math.max(
+        0,
+        config.initialInvoiceAmount + unlinkedCharges - unlinkedPayments
+    );
+
+    if (unlinkedInvoiceAmount > 0 || unlinkedCardTxs.length > 0) {
+      bankInvoices.push({
+        itemId: 'unlinked-cards',
+        bankName: connections.length > 0 ? 'Outros / Manual' : 'Cartão Principal',
+        color: '#94A3B8',
+        invoiceAmount: unlinkedInvoiceAmount,
+        creditLimit: null,
+        availableLimit: null,
+        dueDate: config.invoiceDueDate,
+        cardNames: [],
+        cardTransactions: unlinkedCardTxs,
+      });
+    }
+
+    const totalBanksInvoice = bankInvoices.reduce((sum, b) => sum + b.invoiceAmount, 0);
+
+    // Fallback global caso ainda não existam conexões nem lançamentos vinculados
     const cardCharges = monthExpenses
         .filter((t) => t.method === 'Cartão')
         .reduce((acc, t) => acc + t.amount, 0);
     const invoicePayments = monthTransactions
         .filter((t) => t.kind === 'invoice_payment')
         .reduce((acc, t) => acc + t.amount, 0);
+    const fallbackInvoice = Math.max(
+        0,
+        config.initialInvoiceAmount + cardCharges - invoicePayments
+    );
 
-    const currentInvoice = Math.max(0, config.initialInvoiceAmount + cardCharges - invoicePayments);
+    const currentInvoice =
+        bankInvoices.length > 0 ? totalBanksInvoice : fallbackInvoice;
+
     const invoiceShareOfBudget =
         config.monthlyBudget > 0 ? Math.min(100, (currentInvoice / config.monthlyBudget) * 100) : 0;
 
@@ -719,9 +845,10 @@ export default function FinagoApp() {
       sparklineValues,
       currentInvoice,
       invoiceShareOfBudget,
+      bankInvoices,
       categoryBreakdown,
     };
-  }, [transactions, config, dateInfo]);
+  }, [transactions, config, dateInfo, connections]);
 
   async function handleOpenPluggyConnect() {
     setSyncingBanks(true);
@@ -798,6 +925,8 @@ export default function FinagoApp() {
     const parsedAmount = parseFloat(amountInput.replace(',', '.'));
     if (!title.trim() || isNaN(parsedAmount) || parsedAmount <= 0) return;
 
+    const chosenConn = connections.find((c) => c.item_id === selectedBankItemId);
+
     const newTx: Transaction = {
       id: `finago-${Date.now()}`,
       title: title.trim(),
@@ -807,6 +936,8 @@ export default function FinagoApp() {
       category,
       date: dateInfo.todayISO || getTodayISO(),
       time: getCurrentTimeBR(),
+      bankName: chosenConn?.connector_name,
+      itemId: chosenConn?.item_id,
     };
 
     setTransactions((prev) => [newTx, ...prev]);
@@ -824,7 +955,11 @@ export default function FinagoApp() {
       body: JSON.stringify(newTx),
     });
 
-    pushToast('Lançamento registrado', `${newTx.title} · ${formatBRL(newTx.amount)}`, 'success');
+    pushToast(
+        'Lançamento registrado',
+        `${newTx.title} · ${formatBRL(newTx.amount)}${chosenConn ? ` (${chosenConn.connector_name})` : ''}`,
+        'success'
+    );
   }
 
   async function handleUpdateTransactionCategory(tx: Transaction, newCategory: CategoryType) {
@@ -874,7 +1009,11 @@ export default function FinagoApp() {
         },
         body: JSON.stringify(config),
       });
-      pushToast('Limite salvo na nuvem', `Teto mensal de ${formatBRL(config.monthlyBudget, false)}`, 'success');
+      pushToast(
+          'Limite salvo na nuvem',
+          `Teto mensal de ${formatBRL(config.monthlyBudget, false)}`,
+          'success'
+      );
     } finally {
       setSavingConfig(false);
     }
@@ -920,7 +1059,7 @@ export default function FinagoApp() {
 
   return (
       <div className="mx-auto flex min-h-screen max-w-md flex-col justify-between bg-[#0B0E0C] pb-32 text-[#F5F7F5]">
-        {/* TOAST FLUTUANTE DE FEEDBACK (ZERO ALERT NATIVO) */}
+        {/* TOAST FLUTUANTE DE FEEDBACK */}
         <div className="pointer-events-none fixed left-0 right-0 top-4 z-50 mx-auto flex max-w-md flex-col items-center gap-2 px-5">
           <AnimatePresence>
             {toasts.map((toast) => (
@@ -960,7 +1099,7 @@ export default function FinagoApp() {
         </div>
 
         <main className="px-5 pt-7">
-          {/* CABEÇALHO GLOBAL DE ALTO CONTRASTE */}
+          {/* CABEÇALHO GLOBAL */}
           <header className="mb-6 flex items-center justify-between">
             <div>
               <div className="flex items-center gap-2">
@@ -1021,7 +1160,8 @@ export default function FinagoApp() {
 
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-xs font-medium text-[#9CA8A0]">
-                        Disponível até <span className="font-mono text-[#F5F7F5]">{dateInfo.lastDayLabel}</span>
+                        Disponível até{' '}
+                        <span className="font-mono text-[#F5F7F5]">{dateInfo.lastDayLabel}</span>
                       </p>
 
                       <div className="flex items-center gap-1.5">
@@ -1070,7 +1210,6 @@ export default function FinagoApp() {
                       {dateInfo.remainingDays === 1 ? 'dia' : 'dias'}
                     </p>
 
-                    {/* Barra de Progresso Viva + Marcador de Ritmo Ideal */}
                     <div className="relative mt-5">
                       <div className="relative h-2.5 w-full overflow-visible rounded-full bg-white/[0.07]">
                         <motion.div
@@ -1085,19 +1224,17 @@ export default function FinagoApp() {
                             animate={{ width: `${metrics.progressPercent}%` }}
                             transition={{ duration: 0.85, ease: 'easeOut' }}
                         >
-                          {/* Ponto luminoso na extremidade */}
-                          <span
-                              className={`absolute -right-1 top-1/2 h-3 w-3 -translate-y-1/2 rounded-full border-2 border-[#131815] ${
-                                  metrics.progressPercent >= 95
-                                      ? 'bg-rose-300 shadow-[0_0_10px_#FB7185]'
-                                      : metrics.isOverPace
-                                          ? 'bg-amber-200 shadow-[0_0_10px_#FCD34D]'
-                                          : 'bg-emerald-200 shadow-[0_0_10px_#22C55E]'
-                              }`}
-                          />
+                      <span
+                          className={`absolute -right-1 top-1/2 h-3 w-3 -translate-y-1/2 rounded-full border-2 border-[#131815] ${
+                              metrics.progressPercent >= 95
+                                  ? 'bg-rose-300 shadow-[0_0_10px_#FB7185]'
+                                  : metrics.isOverPace
+                                      ? 'bg-amber-200 shadow-[0_0_10px_#FCD34D]'
+                                      : 'bg-emerald-200 shadow-[0_0_10px_#22C55E]'
+                          }`}
+                      />
                         </motion.div>
 
-                        {/* Marcador vertical do ritmo ideal hoje */}
                         <div
                             style={{ left: `${metrics.idealPacePercent}%` }}
                             className="pointer-events-none absolute -top-1.5 h-5 w-[1.5px] -translate-x-1/2 bg-white/45"
@@ -1116,7 +1253,10 @@ export default function FinagoApp() {
                             onClick={() => setActiveTab('perfil')}
                             className="inline-flex items-center gap-1 text-[#9CA8A0] transition-colors hover:text-[#22C55E]"
                         >
-                          Teto: <span className="text-[#F5F7F5]">{formatBRL(config.monthlyBudget, false)}</span>
+                          Teto:{' '}
+                          <span className="text-[#F5F7F5]">
+                        {formatBRL(config.monthlyBudget, false)}
+                      </span>
                         </button>
                       </div>
                     </div>
@@ -1157,7 +1297,7 @@ export default function FinagoApp() {
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-1.5 text-xs font-medium text-[#9CA8A0]">
                           <span className="h-2 w-2 rounded-full bg-sky-400 shadow-[0_0_8px_#38BDF8]" />
-                          Fatura geral
+                          Fatura total
                         </div>
                         <ArrowUpRight className="h-3.5 w-3.5 text-[#6E7771] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[#F5F7F5]" />
                       </div>
@@ -1167,8 +1307,10 @@ export default function FinagoApp() {
                       </div>
 
                       <div className="mt-2.5 flex items-center justify-between">
-                    <span className="font-mono text-[11px] text-[#9CA8A0]">
-                      Vence {config.invoiceDueDate}
+                    <span className="text-[11px] font-medium text-sky-400">
+                      {connections.length > 0
+                          ? `Ver ${connections.length} ${connections.length === 1 ? 'banco' : 'bancos'}`
+                          : `Vence ${config.invoiceDueDate}`}
                     </span>
                         <InvoiceProgressRing percent={metrics.invoiceShareOfBudget} />
                       </div>
@@ -1182,7 +1324,6 @@ export default function FinagoApp() {
                         {listFilter === 'month' ? `Gastos de ${dateInfo.monthLabel}` : 'Gastos de hoje'}
                       </h2>
 
-                      {/* Toggle com transição compartilhada layoutId */}
                       <div className="relative flex items-center rounded-full border border-white/[0.08] bg-[#131815] p-0.5">
                         {(['month', 'today'] as const).map((mode) => {
                           const active = listFilter === mode;
@@ -1387,6 +1528,7 @@ export default function FinagoApp() {
                                           {tx.title}
                                         </p>
                                         <p className="font-mono text-[11px] text-[#9CA8A0]">
+                                          {tx.bankName ? `${tx.bankName} · ` : ''}
                                           {tx.method} · {tx.date.split('-').slice(1).reverse().join('/')}
                                         </p>
                                       </div>
@@ -1404,7 +1546,7 @@ export default function FinagoApp() {
             )}
 
             {/* ====================================================================
-              ABA 3: BANCOS & CARTÕES
+              ABA 3: BANCOS & FATURAS (TOTAL CONSOLIDADO + INDIVIDUAL POR BANCO)
               ==================================================================== */}
             {activeTab === 'cartoes' && (
                 <motion.div
@@ -1415,39 +1557,295 @@ export default function FinagoApp() {
                     transition={SPRING_GENTLE}
                     className="space-y-4"
                 >
+                  {/* CARD 1: FATURA TOTAL CONSOLIDADA */}
                   <section className="finago-surface-1 space-y-4 rounded-[24px] p-5">
                     <div className="flex items-center justify-between">
-                      <h2 className="text-base font-bold text-[#F5F7F5]">
-                        Fatura Consolidada dos Cartões
-                      </h2>
+                      <div>
+                        <h2 className="text-base font-bold text-[#F5F7F5]">
+                          Fatura Consolidada Total
+                        </h2>
+                        <p className="text-[11px] text-[#9CA8A0]">
+                          Soma dos cartões nos seus {connections.length}{' '}
+                          {connections.length === 1 ? 'banco conectado' : 'bancos conectados'}
+                        </p>
+                      </div>
                       <span className="rounded-full border border-sky-400/25 bg-sky-400/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-sky-300">
-                    Vence {config.invoiceDueDate}
+                    {metrics.bankInvoices.length}{' '}
+                        {metrics.bankInvoices.length === 1 ? 'fatura' : 'faturas'}
                   </span>
                     </div>
 
                     <div className="finago-surface-2 rounded-2xl p-4">
-                      <p className="text-xs font-medium text-[#9CA8A0]">Fatura atual em aberto</p>
+                      <p className="text-xs font-medium text-[#9CA8A0]">Total em aberto no crédito</p>
                       <div className="mt-1.5">
                         <SplitCurrencyTicker value={metrics.currentInvoice} size="card" />
                       </div>
+
+                      {/* Barra segmentada proporcional por banco */}
+                      {metrics.currentInvoice > 0 && metrics.bankInvoices.length > 0 && (
+                          <div className="mt-4">
+                            <div className="flex h-2 w-full overflow-hidden rounded-full bg-white/[0.06] gap-0.5">
+                              {metrics.bankInvoices
+                                  .filter((b) => b.invoiceAmount > 0)
+                                  .map((bank) => {
+                                    const pct = (bank.invoiceAmount / metrics.currentInvoice) * 100;
+                                    return (
+                                        <motion.div
+                                            key={bank.itemId}
+                                            initial={{ width: 0 }}
+                                            animate={{ width: `${pct}%` }}
+                                            transition={{ duration: 0.7, ease: 'easeOut' }}
+                                            style={{ backgroundColor: bank.color }}
+                                            className="h-full first:rounded-l-full last:rounded-r-full"
+                                        />
+                                    );
+                                  })}
+                            </div>
+
+                            <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1">
+                              {metrics.bankInvoices.map((bank) => {
+                                const pct =
+                                    metrics.currentInvoice > 0
+                                        ? Math.round((bank.invoiceAmount / metrics.currentInvoice) * 100)
+                                        : 0;
+                                return (
+                                    <div
+                                        key={bank.itemId}
+                                        className="flex items-center gap-1.5 text-[11px] text-[#9CA8A0]"
+                                    >
+                              <span
+                                  className="h-2 w-2 rounded-full"
+                                  style={{ backgroundColor: bank.color }}
+                              />
+                                      <span>{bank.bankName}</span>
+                                      <span className="font-mono text-[#6E7771]">({pct}%)</span>
+                                    </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                      )}
                     </div>
 
                     <motion.button
                         whileTap={{ scale: 0.97 }}
                         transition={SPRING_SNAPPY}
                         onClick={() => {
+                          const firstBankWithBalance =
+                              metrics.bankInvoices.find(
+                                  (b) => b.invoiceAmount > 0 && b.itemId !== 'unlinked-cards'
+                              ) || metrics.bankInvoices[0];
+
                           setKind('invoice_payment');
-                          setTitle('Pagamento de fatura');
-                          setAmountInput(String(metrics.currentInvoice.toFixed(2)));
+                          setTitle(
+                              firstBankWithBalance
+                                  ? `Pagamento fatura ${firstBankWithBalance.bankName}`
+                                  : 'Pagamento de fatura'
+                          );
+                          setSelectedBankItemId(
+                              firstBankWithBalance && firstBankWithBalance.itemId !== 'unlinked-cards'
+                                  ? firstBankWithBalance.itemId
+                                  : ''
+                          );
+                          setAmountInput(
+                              String(
+                                  (
+                                      firstBankWithBalance?.invoiceAmount ?? metrics.currentInvoice
+                                  ).toFixed(2)
+                              )
+                          );
                           setIsModalOpen(true);
                         }}
                         className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#22C55E] py-3.5 text-sm font-bold text-[#0B0E0C] shadow-[0_8px_24px_-6px_rgba(34,197,94,0.45)] transition hover:bg-[#16A34A]"
                     >
                       <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
-                      Registrar quitação da fatura
+                      Registrar quitação de fatura
                     </motion.button>
                   </section>
 
+                  {/* CARD 2: FATURA INDIVIDUAL POR BANCO */}
+                  <section className="finago-surface-1 space-y-3 rounded-[24px] p-5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="text-base font-bold text-[#F5F7F5]">Fatura por Banco</h3>
+                        <p className="text-xs text-[#9CA8A0]">
+                          Toque em um banco para ver os lançamentos daquele cartão.
+                        </p>
+                      </div>
+                    </div>
+
+                    {metrics.bankInvoices.length === 0 ? (
+                        <div className="rounded-2xl border border-white/[0.06] bg-[#1A211D]/60 p-4 text-center">
+                          <p className="text-xs text-[#9CA8A0]">
+                            Nenhuma fatura encontrada ainda. Sincronize seus bancos abaixo.
+                          </p>
+                        </div>
+                    ) : (
+                        <div className="space-y-2.5">
+                          {metrics.bankInvoices.map((bank, idx) => {
+                            const isExpanded = expandedBankId === bank.itemId;
+                            const limitPercent =
+                                bank.creditLimit && bank.creditLimit > 0
+                                    ? Math.min(100, (bank.invoiceAmount / bank.creditLimit) * 100)
+                                    : null;
+
+                            return (
+                                <motion.div
+                                    key={bank.itemId}
+                                    initial={{ opacity: 0, y: 10 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    transition={{ ...SPRING_SNAPPY, delay: idx * 0.05 }}
+                                    className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#1A211D]"
+                                >
+                                  <button
+                                      type="button"
+                                      onClick={() =>
+                                          setExpandedBankId(isExpanded ? null : bank.itemId)
+                                      }
+                                      className="flex w-full items-center justify-between p-4 text-left transition-colors hover:bg-white/[0.02]"
+                                  >
+                                    <div className="min-w-0 pr-3">
+                                      <div className="flex items-center gap-2">
+                                <span
+                                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                    style={{ backgroundColor: bank.color }}
+                                />
+                                        <p className="truncate text-sm font-bold text-[#F5F7F5]">
+                                          {bank.bankName}
+                                        </p>
+                                      </div>
+
+                                      <p className="mt-1 truncate font-mono text-[11px] text-[#9CA8A0]">
+                                        {bank.cardNames.length > 0
+                                            ? `${bank.cardNames[0]} · `
+                                            : ''}
+                                        Vence {bank.dueDate}
+                                      </p>
+                                    </div>
+
+                                    <div className="flex shrink-0 items-center gap-2.5">
+                                      <div className="text-right">
+                                        <SplitCurrencyTicker value={bank.invoiceAmount} size="compact" />
+                                        {limitPercent !== null && (
+                                            <p className="mt-1 font-mono text-[10px] text-[#6E7771]">
+                                              {limitPercent.toFixed(0)}% do limite
+                                            </p>
+                                        )}
+                                      </div>
+                                      <motion.div
+                                          animate={{ rotate: isExpanded ? 180 : 0 }}
+                                          transition={SPRING_SNAPPY}
+                                      >
+                                        <ChevronDown className="h-4 w-4 text-[#9CA8A0]" />
+                                      </motion.div>
+                                    </div>
+                                  </button>
+
+                                  {/* Barra de limite do cartão quando disponível */}
+                                  {limitPercent !== null && (
+                                      <div className="px-4 pb-3">
+                                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
+                                          <motion.div
+                                              initial={{ width: 0 }}
+                                              animate={{ width: `${limitPercent}%` }}
+                                              transition={{ duration: 0.7, ease: 'easeOut' }}
+                                              style={{ backgroundColor: bank.color }}
+                                              className="h-full rounded-full"
+                                          />
+                                        </div>
+                                        <div className="mt-1.5 flex justify-between font-mono text-[10px] text-[#6E7771]">
+                                <span>
+                                  Limite:{' '}
+                                  {bank.creditLimit ? formatBRL(bank.creditLimit, false) : '--'}
+                                </span>
+                                          {bank.availableLimit !== null && (
+                                              <span>
+                                    Disp.: {formatBRL(bank.availableLimit, false)}
+                                  </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                  )}
+
+                                  {/* Drill-down das transações daquele cartão */}
+                                  <AnimatePresence>
+                                    {isExpanded && (
+                                        <motion.div
+                                            initial={{ height: 0, opacity: 0 }}
+                                            animate={{ height: 'auto', opacity: 1 }}
+                                            exit={{ height: 0, opacity: 0 }}
+                                            transition={SPRING_SNAPPY}
+                                            className="border-t border-white/[0.06] bg-[#131815]/80 px-4 py-3"
+                                        >
+                                          <div className="mb-2 flex items-center justify-between">
+                                  <span className="text-[11px] font-semibold text-[#9CA8A0]">
+                                    Movimentações no cartão ({bank.cardTransactions.length})
+                                  </span>
+                                            {bank.itemId !== 'unlinked-cards' && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      setKind('invoice_payment');
+                                                      setTitle(`Pagamento fatura ${bank.bankName}`);
+                                                      setSelectedBankItemId(bank.itemId);
+                                                      setAmountInput(String(bank.invoiceAmount.toFixed(2)));
+                                                      setIsModalOpen(true);
+                                                    }}
+                                                    className="text-[11px] font-semibold text-[#22C55E] hover:underline"
+                                                >
+                                                  Quitar este banco →
+                                                </button>
+                                            )}
+                                          </div>
+
+                                          {bank.cardTransactions.length === 0 ? (
+                                              <p className="py-2 text-xs text-[#6E7771]">
+                                                Nenhum lançamento detalhado neste ciclo.
+                                              </p>
+                                          ) : (
+                                              <div className="divide-y divide-white/[0.05]">
+                                                {bank.cardTransactions.map((tx) => (
+                                                    <div
+                                                        key={tx.id}
+                                                        className="flex items-center justify-between py-2 text-xs"
+                                                    >
+                                                      <div className="min-w-0 pr-2">
+                                                        <p className="truncate font-medium text-[#F5F7F5]">
+                                                          {tx.title}
+                                                        </p>
+                                                        <p className="font-mono text-[10px] text-[#6E7771]">
+                                                          {tx.date.split('-').slice(1).reverse().join('/')} ·{' '}
+                                                          {tx.kind === 'invoice_payment'
+                                                              ? 'Quitação'
+                                                              : CATEGORY_META[tx.category]?.shortLabel || 'Outros'}
+                                                        </p>
+                                                      </div>
+                                                      <span
+                                                          className={`shrink-0 font-mono font-semibold tabular-nums ${
+                                                              tx.kind === 'invoice_payment'
+                                                                  ? 'text-[#22C55E]'
+                                                                  : 'text-[#F5F7F5]'
+                                                          }`}
+                                                      >
+                                          {tx.kind === 'invoice_payment'
+                                              ? `+${formatBRL(tx.amount)}`
+                                              : formatBRL(tx.amount)}
+                                        </span>
+                                                    </div>
+                                                ))}
+                                              </div>
+                                          )}
+                                        </motion.div>
+                                    )}
+                                  </AnimatePresence>
+                                </motion.div>
+                            );
+                          })}
+                        </div>
+                    )}
+                  </section>
+
+                  {/* CARD 3: MEUS BANCOS CONECTADOS (OPEN FINANCE) */}
                   <section className="finago-surface-1 space-y-3.5 rounded-[24px] p-5">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
@@ -1468,28 +1866,31 @@ export default function FinagoApp() {
                                 className={`h-3.5 w-3.5 ${syncingBanks ? 'animate-spin' : ''}`}
                                 strokeWidth={2}
                             />
-                            {syncingBanks ? 'Sincronizando...' : 'Atualizar agora'}
+                            {syncingBanks ? 'Sincronizando...' : 'Atualizar todos'}
                           </motion.button>
                       )}
                     </div>
 
                     <p className="text-xs leading-relaxed text-[#9CA8A0]">
                       Conecte suas instituições via Open Finance. O Finago unifica tudo em um único
-                      orçamento e ignora transferências entre suas próprias contas.
+                      orçamento e separa a fatura de cada cartão.
                     </p>
 
                     {connections.length > 0 && (
                         <div className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl border border-white/[0.07] bg-[#1A211D]">
-                          {connections.map((conn) => (
+                          {connections.map((conn, idx) => (
                               <div
                                   key={conn.item_id}
                                   className="flex items-center justify-between px-4 py-3"
                               >
                                 <div className="flex items-center gap-3">
-                          <span className="relative flex h-2.5 w-2.5">
-                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#22C55E] opacity-50" />
-                            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#22C55E]" />
-                          </span>
+                          <span
+                              className="h-2.5 w-2.5 rounded-full"
+                              style={{
+                                backgroundColor:
+                                    BANK_ACCENT_COLORS[idx % BANK_ACCENT_COLORS.length],
+                              }}
+                          />
                                   <div>
                                     <p className="text-xs font-bold text-[#F5F7F5]">
                                       {conn.connector_name}
@@ -1500,14 +1901,35 @@ export default function FinagoApp() {
                                   </div>
                                 </div>
 
-                                <motion.button
-                                    whileTap={{ scale: 0.9 }}
-                                    onClick={() => handleRemoveConnection(conn.item_id, conn.connector_name)}
-                                    className="rounded-lg p-1.5 text-[#6E7771] transition-colors hover:bg-rose-500/10 hover:text-rose-400"
-                                    aria-label="Remover conexão"
-                                >
-                                  <Trash2 className="h-4 w-4" strokeWidth={1.6} />
-                                </motion.button>
+                                <div className="flex items-center gap-1">
+                                  <motion.button
+                                      whileTap={{ scale: 0.9 }}
+                                      onClick={() =>
+                                          handleSyncAllBanks({
+                                            itemId: conn.item_id,
+                                            connectorName: conn.connector_name,
+                                          })
+                                      }
+                                      disabled={syncingBanks}
+                                      className="rounded-lg p-1.5 text-[#9CA8A0] transition-colors hover:bg-white/[0.06] hover:text-[#22C55E]"
+                                      aria-label={`Sincronizar ${conn.connector_name}`}
+                                  >
+                                    <RefreshCw
+                                        className={`h-3.5 w-3.5 ${syncingBanks ? 'animate-spin' : ''}`}
+                                    />
+                                  </motion.button>
+
+                                  <motion.button
+                                      whileTap={{ scale: 0.9 }}
+                                      onClick={() =>
+                                          handleRemoveConnection(conn.item_id, conn.connector_name)
+                                      }
+                                      className="rounded-lg p-1.5 text-[#6E7771] transition-colors hover:bg-rose-500/10 hover:text-rose-400"
+                                      aria-label="Remover conexão"
+                                  >
+                                    <Trash2 className="h-4 w-4" strokeWidth={1.6} />
+                                  </motion.button>
+                                </div>
                               </div>
                           ))}
                         </div>
@@ -1528,7 +1950,7 @@ export default function FinagoApp() {
             )}
 
             {/* ====================================================================
-              ABA 4: PERFIL & LIMITE MENSAL (CONTRASTE TOTAL NOS INPUTS)
+              ABA 4: PERFIL & LIMITE MENSAL
               ==================================================================== */}
             {activeTab === 'perfil' && (
                 <motion.form
@@ -1580,7 +2002,7 @@ export default function FinagoApp() {
 
                   <div>
                     <label className="block text-xs font-semibold text-[#9CA8A0]">
-                      Dia de vencimento da fatura principal
+                      Dia de vencimento padrão da fatura
                     </label>
                     <input
                         type="text"
@@ -1629,7 +2051,7 @@ export default function FinagoApp() {
         )}
 
         {/* ====================================================================
-          FLOATING GLASSMORPHIC DOCK (BARRA DE NAVEGAÇÃO INFERIOR)
+          FLOATING GLASSMORPHIC DOCK
           ==================================================================== */}
         <nav className="fixed bottom-4 left-0 right-0 z-30 mx-auto max-w-md px-4">
           <div className="flex items-center justify-between rounded-full border border-white/[0.09] bg-[#131815]/90 px-3 py-2 shadow-[0_20px_50px_rgba(0,0,0,0.85)] backdrop-blur-xl">
@@ -1665,7 +2087,6 @@ export default function FinagoApp() {
               );
             })}
 
-            {/* Botão Central + Integrado com Glow e Rotação Suave */}
             <motion.button
                 whileTap={{ scale: 0.9 }}
                 animate={{ rotate: isModalOpen ? 45 : 0 }}
@@ -1674,6 +2095,7 @@ export default function FinagoApp() {
                   setKind('expense');
                   setTitle('');
                   setAmountInput('');
+                  setSelectedBankItemId(connections[0]?.item_id || '');
                   setIsModalOpen((prev) => !prev);
                 }}
                 className="mx-1.5 flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#22C55E] text-[#0B0E0C] shadow-[0_0_24px_rgba(34,197,94,0.45)] transition-colors hover:bg-[#16A34A]"
@@ -1717,7 +2139,7 @@ export default function FinagoApp() {
         </nav>
 
         {/* ====================================================================
-          BOTTOM SHEET ORGÂNICO: ANOTAR LANÇAMENTO / IMPORTAR EXTRATO
+          BOTTOM SHEET ORGÂNICO: ANOTAR LANÇAMENTO / QUITAÇÃO POR BANCO
           ==================================================================== */}
         <AnimatePresence>
           {isModalOpen && (
@@ -1745,7 +2167,6 @@ export default function FinagoApp() {
                     onClick={(e) => e.stopPropagation()}
                     className="w-full max-w-md rounded-t-[28px] border-t border-white/[0.12] bg-[#131815] px-5 pb-8 pt-3 shadow-[0_-20px_60px_rgba(0,0,0,0.85)]"
                 >
-                  {/* Alça de arraste (Drag Handle) */}
                   <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20" />
 
                   <div className="mb-4 flex items-center justify-between">
@@ -1772,10 +2193,30 @@ export default function FinagoApp() {
                           className="mt-1 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-2.5 text-sm font-medium text-[#F4F6F4] outline-none focus:border-[#22C55E]"
                       >
                         <option value="expense">Gasto (desconta do limite mensal)</option>
-                        <option value="invoice_payment">Quitação de fatura (não duplica gasto)</option>
+                        <option value="invoice_payment">Quitação de fatura (abate fatura)</option>
                         <option value="transfer">Transferência entre minhas contas</option>
                       </select>
                     </div>
+
+                    {connections.length > 0 && (
+                        <div>
+                          <label className="text-xs font-semibold text-[#9CA8A0]">
+                            Banco / Cartão vinculado
+                          </label>
+                          <select
+                              value={selectedBankItemId}
+                              onChange={(e) => setSelectedBankItemId(e.target.value)}
+                              className="mt-1 w-full rounded-2xl border border-white/[0.09] bg-[#1A211D] px-3.5 py-2.5 text-sm font-medium text-[#F4F6F4] outline-none focus:border-[#22C55E]"
+                          >
+                            <option value="">Geral / Sem banco específico</option>
+                            {connections.map((conn) => (
+                                <option key={conn.item_id} value={conn.item_id}>
+                                  {conn.connector_name}
+                                </option>
+                            ))}
+                          </select>
+                        </div>
+                    )}
 
                     <div>
                       <label className="text-xs font-semibold text-[#9CA8A0]">Descrição</label>
@@ -1860,7 +2301,7 @@ export default function FinagoApp() {
         </AnimatePresence>
 
         {/* ====================================================================
-          BOTTOM SHEET CONTEXTUAL: RECLASSIFICAR CATEGORIA OU EXCLUIR TRANSAÇÃO
+          BOTTOM SHEET CONTEXTUAL: RECLASSIFICAR CATEGORIA OU EXCLUIR
           ==================================================================== */}
         <AnimatePresence>
           {editingTx && (
@@ -1893,7 +2334,8 @@ export default function FinagoApp() {
                     <div className="min-w-0">
                       <p className="truncate text-base font-bold text-[#F5F7F5]">{editingTx.title}</p>
                       <p className="mt-0.5 font-mono text-xs text-[#9CA8A0]">
-                        {formatBRL(editingTx.amount)} · {editingTx.method} ·{' '}
+                        {formatBRL(editingTx.amount)}
+                        {editingTx.bankName ? ` · ${editingTx.bankName}` : ''} · {editingTx.method} ·{' '}
                         {editingTx.date.split('-').reverse().join('/')}
                       </p>
                     </div>

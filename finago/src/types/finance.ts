@@ -16,6 +16,28 @@ export interface Transaction {
     category: CategoryType;
     date: string; // YYYY-MM-DD
     time: string; // HH:mm
+    bankName?: string;
+    itemId?: string;
+}
+
+export interface BankCreditCard {
+    accountId: string;
+    name: string;
+    balance: number;
+    creditLimit: number | null;
+    availableCreditLimit: number | null;
+    dueDate: string | null; // YYYY-MM-DD ou DD/MM
+    closeDate: string | null;
+    brand: string | null;
+    level: string | null;
+}
+
+export interface BankConnection {
+    item_id: string;
+    connector_name: string;
+    status: string;
+    last_sync_at: string | null;
+    credit_cards?: BankCreditCard[];
 }
 
 export interface BudgetConfig {
