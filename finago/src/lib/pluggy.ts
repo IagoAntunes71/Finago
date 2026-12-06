@@ -16,6 +16,7 @@ interface PluggyRawAccount {
   id: string;
   type?: string;
   name?: string;
+  marketingName?: string | null;
   balance?: number;
   creditData?: {
     level?: string | null;
@@ -35,11 +36,48 @@ interface PluggyRawTransaction {
   type?: string;
 }
 
+interface PluggyRawItem {
+  id: string;
+  status?: string;
+  connector?: {
+    name?: string;
+  };
+}
+
 function normalizeText(text: string): string {
   return text
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '');
+}
+
+function resolveInstitutionName(
+    connectorName: string,
+    accountName?: string | null,
+    marketingName?: string | null
+): string {
+  const normConnector = normalizeText(connectorName);
+  if (normConnector !== 'meupluggy' && normConnector !== 'meu pluggy') {
+    return connectorName;
+  }
+
+  const combined = normalizeText(`${accountName || ''} ${marketingName || ''}`);
+
+  if (combined.includes('nubank') || combined.includes('nu pagamentos')) return 'Nubank';
+  if (combined.includes('neon')) return 'Neon';
+  if (combined.includes('mercado pago') || combined.includes('mercadopago')) return 'Mercado Pago';
+  if (combined.includes('itau')) return 'Itaú';
+  if (combined.includes('bradesco')) return 'Bradesco';
+  if (combined.includes('santander')) return 'Santander';
+  if (combined.includes('inter')) return 'Banco Inter';
+  if (combined.includes('c6')) return 'C6 Bank';
+  if (combined.includes('caixa')) return 'Caixa';
+  if (combined.includes('banco do brasil')) return 'Banco do Brasil';
+  if (combined.includes('btg')) return 'BTG Pactual';
+  if (combined.includes('picpay')) return 'PicPay';
+
+  const cleanAcc = String(accountName || marketingName || '').trim();
+  return cleanAcc || connectorName;
 }
 
 function inferCategory(title: string): CategoryType {
@@ -137,6 +175,42 @@ export async function createPluggyConnectToken(itemId?: string): Promise<string>
   return data.accessToken;
 }
 
+/**
+ * Descobre automaticamente todos os itens conectados na conta Pluggy
+ * (caso tenham sido conectados pelo dashboard do Pluggy ou MeuPluggy).
+ */
+export async function discoverPluggyItems(): Promise<void> {
+  try {
+    const apiKey = await getPluggyApiKey();
+    const res = await fetch(`${PLUGGY_BASE_URL}/items`, {
+      headers: { 'X-API-KEY': apiKey },
+    });
+    if (!res.ok) return;
+
+    const json: { results?: PluggyRawItem[] } = await res.json();
+    const items = json.results || [];
+    if (items.length === 0) return;
+
+    const { data: existing } = await supabaseAdmin
+        .from('finago_bank_connections')
+        .select('item_id');
+
+    const existingSet = new Set((existing || []).map((row) => row.item_id));
+    const missing = items.filter((it) => it.id && !existingSet.has(it.id));
+
+    for (const item of missing) {
+      await supabaseAdmin.from('finago_bank_connections').upsert({
+        item_id: item.id,
+        connector_name: item.connector?.name || 'Banco conectado',
+        status: item.status || 'UPDATED',
+        last_sync_at: new Date().toISOString(),
+      });
+    }
+  } catch {
+    // Ignora silenciosamente se o plano Pluggy não expuser listagem global /items
+  }
+}
+
 export async function syncPluggyItem(
     itemId: string,
     fallbackConnectorName = 'Banco conectado'
@@ -155,7 +229,7 @@ export async function syncPluggyItem(
   const connectorName = itemData?.connector?.name || fallbackConnectorName;
   const status = itemData?.status || 'UPDATED';
 
-  // 2. Buscar contas vinculadas ao Item (Conta Corrente e Cartão de Crédito)
+  // 2. Buscar todas as contas vinculadas ao Item (Conta Corrente e Cartões de Crédito)
   const accRes = await fetch(`${PLUGGY_BASE_URL}/accounts?itemId=${itemId}`, { headers });
   if (!accRes.ok) {
     throw new Error(`Erro ao listar contas Pluggy (${accRes.status})`);
@@ -163,26 +237,33 @@ export async function syncPluggyItem(
   const accJson = await accRes.json();
   const accounts: PluggyRawAccount[] = accJson.results || [];
 
-  // Mapear cartões de crédito e saldo oficial da fatura de cada cartão deste banco
+  // Mapear cada cartão de crédito separadamente com o nome real do banco
   const creditCards: BankCreditCard[] = accounts
       .filter((acc) => acc.type === 'CREDIT')
-      .map((acc) => ({
-        accountId: acc.id,
-        name: acc.name || `Cartão ${connectorName}`,
-        balance: Math.abs(Number(acc.balance || 0)),
-        creditLimit:
-            acc.creditData?.creditLimit != null ? Number(acc.creditData.creditLimit) : null,
-        availableCreditLimit:
-            acc.creditData?.availableCreditLimit != null
-                ? Number(acc.creditData.availableCreditLimit)
-                : null,
-        dueDate: formatPluggyShortDate(acc.creditData?.balanceDueDate),
-        closeDate: formatPluggyShortDate(acc.creditData?.balanceCloseDate),
-        brand: acc.creditData?.brand || null,
-        level: acc.creditData?.level || null,
-      }));
+      .map((acc) => {
+        const bankLabel = resolveInstitutionName(
+            connectorName,
+            acc.name,
+            acc.marketingName
+        );
+        return {
+          accountId: acc.id,
+          name: bankLabel,
+          balance: Math.abs(Number(acc.balance || 0)),
+          creditLimit:
+              acc.creditData?.creditLimit != null ? Number(acc.creditData.creditLimit) : null,
+          availableCreditLimit:
+              acc.creditData?.availableCreditLimit != null
+                  ? Number(acc.creditData.availableCreditLimit)
+                  : null,
+          dueDate: formatPluggyShortDate(acc.creditData?.balanceDueDate),
+          closeDate: formatPluggyShortDate(acc.creditData?.balanceCloseDate),
+          brand: acc.creditData?.brand || null,
+          level: acc.creditData?.level || null,
+        };
+      });
 
-  // Salvar/atualizar conexão com os cartões encontrados (com fallback caso coluna ainda não exista)
+  // Salvar/atualizar conexão com todos os cartões encontrados
   const { error: connErr } = await supabaseAdmin.from('finago_bank_connections').upsert({
     item_id: itemId,
     connector_name: connectorName,
@@ -208,7 +289,7 @@ export async function syncPluggyItem(
       .single();
   const firstName = normalizeText(cfgData?.user_name || '').split(' ')[0];
 
-  // 4. Buscar lançamentos já salvos no Finago (para anti-duplicidade com Apple Pay)
+  // 4. Buscar lançamentos já salvos no Finago
   const { data: existingRows } = await supabaseAdmin
       .from('finago_transactions')
       .select('id, amount, date, kind');
@@ -237,6 +318,12 @@ export async function syncPluggyItem(
   }> = [];
 
   for (const acc of accounts) {
+    const accountBankName = resolveInstitutionName(
+        connectorName,
+        acc.name,
+        acc.marketingName
+    );
+
     const txRes: Response = await fetch(
         `${PLUGGY_BASE_URL}/transactions?accountId=${acc.id}&pageSize=100`,
         { headers }
@@ -335,7 +422,7 @@ export async function syncPluggyItem(
         category: inferCategory(cleanTitle),
         date: txDate,
         time: txTime,
-        bank_name: connectorName,
+        bank_name: accountBankName,
         item_id: itemId,
       });
     }
@@ -347,7 +434,6 @@ export async function syncPluggyItem(
         .upsert(rowsToUpsert);
 
     if (upsertError) {
-      // Fallback caso bank_name/item_id ainda não tenham sido adicionados no Supabase
       const fallbackRows = rowsToUpsert.map(({ bank_name: _b, item_id: _i, ...rest }) => rest);
       const { error: fallbackError } = await supabaseAdmin
           .from('finago_transactions')

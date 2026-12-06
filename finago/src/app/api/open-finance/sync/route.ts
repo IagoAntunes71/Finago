@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
-import { syncPluggyItem } from '@/lib/pluggy';
+import { discoverPluggyItems, syncPluggyItem } from '@/lib/pluggy';
 
 function isAuthorized(req: NextRequest): boolean {
   const expected = process.env.NEXT_PUBLIC_FINAGO_TOKEN;
@@ -22,14 +22,21 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const onlyList = searchParams.get('onlyList') === '1';
 
+  if (onlyList) {
+    const { data: connections } = await supabaseAdmin
+        .from('finago_bank_connections')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+    return NextResponse.json({ connections: connections || [] });
+  }
+
+  await discoverPluggyItems();
+
   const { data: connections } = await supabaseAdmin
       .from('finago_bank_connections')
       .select('*')
       .order('created_at', { ascending: false });
-
-  if (onlyList) {
-    return NextResponse.json({ connections: connections || [] });
-  }
 
   const results = [];
   for (const conn of connections || []) {
@@ -62,6 +69,8 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({ ok: true, results: [result], connections: connections || [] });
     }
+
+    await discoverPluggyItems();
 
     const { data: connections } = await supabaseAdmin
         .from('finago_bank_connections')
