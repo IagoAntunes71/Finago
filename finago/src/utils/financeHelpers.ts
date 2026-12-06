@@ -1,7 +1,6 @@
 import {
     BankConnection,
     BudgetConfig,
-    CategoryRule,
     CategoryType,
     PaymentMethod,
     RecurringSubscription,
@@ -418,6 +417,22 @@ export function detectRecurringSubscriptions(
     });
 }
 
+function parseShortCloseDateToISO(closeDate: string | null | undefined, todayISO: string): string | null {
+    if (!closeDate || !todayISO) return null;
+    const parts = closeDate.split('/');
+    if (parts.length !== 2) return null;
+    const day = Number(parts[0]);
+    const month = Number(parts[1]);
+    if (!day || !month) return null;
+
+    const [curYearStr, curMonthStr] = todayISO.split('-');
+    let year = Number(curYearStr);
+    if (Number(curMonthStr) === 1 && month === 12) {
+        year -= 1;
+    }
+    return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 export function computeFinanceMetrics(
     transactions: Transaction[],
     config: BudgetConfig,
@@ -491,7 +506,7 @@ export function computeFinanceMetrics(
                     ? transactions.filter((t) => !recentCycleCutoffISO || t.date >= recentCycleCutoffISO)
                     : monthTransactions;
 
-                const cardTxs = txPool.filter((t) => {
+                const allCardTxs = txPool.filter((t) => {
                     if (t.kind !== 'expense' || !isCreditMethod(t.method)) return false;
                     const txBank = normalizeBankDisplayName(t.bankName);
                     if (txBank && txBank.toLowerCase() === cardBankName.toLowerCase()) {
@@ -503,7 +518,6 @@ export function computeFinanceMetrics(
                     return false;
                 });
 
-                // Quitações registradas para este cartão neste mês
                 const cardQuitacoes = quitacaoTransactions.filter((t) => {
                     const txBank = normalizeBankDisplayName(t.bankName);
                     if (txBank && txBank.toLowerCase() === cardBankName.toLowerCase()) {
@@ -518,7 +532,7 @@ export function computeFinanceMetrics(
                     cardQuitacoes.reduce((sum, t) => sum + t.amount, 0).toFixed(2)
                 );
 
-                const computedCycleCharges = cardTxs.reduce((sum, t) => sum + t.amount, 0);
+                const computedCycleCharges = allCardTxs.reduce((sum, t) => sum + t.amount, 0);
 
                 const officialMonthBill =
                     card.openBillAmount != null && Number(card.openBillAmount) > 0
@@ -547,6 +561,7 @@ export function computeFinanceMetrics(
                 let isManualOpenValue = false;
                 let isClosedBillPaid = false;
                 let resolvedDueDate = card.dueDate || 'Em aberto';
+                let displayedCardTxs = allCardTxs;
 
                 if (officialMonthBill !== null) {
                     const remainingClosedBill = Math.max(
@@ -555,9 +570,14 @@ export function computeFinanceMetrics(
                     );
 
                     if (paidForThisCard > 0 && remainingClosedBill === 0) {
-                        // Fatura fechada quitada: vira automaticamente para a nova fatura em aberto
+                        // Fatura fechada quitada: exibe automaticamente a nova fatura em aberto
                         isClosedBillPaid = true;
                         resolvedDueDate = card.nextDueDate || 'Em aberto';
+
+                        const closeISO = parseShortCloseDateToISO(card.closeDate, dateInfo.todayISO);
+                        if (closeISO) {
+                            displayedCardTxs = allCardTxs.filter((t) => t.date >= closeISO);
+                        }
 
                         if (nextOfficialBill !== null) {
                             invoiceAmount = nextOfficialBill;
@@ -573,15 +593,10 @@ export function computeFinanceMetrics(
                         invoiceAmount = remainingClosedBill;
                     }
                 } else if (openCycleMonthAmount > 0) {
-                    invoiceAmount = Math.max(
-                        0,
-                        Number((openCycleMonthAmount - paidForThisCard).toFixed(2))
-                    );
+                    // Fatura atual ainda aberta (ex.: Mercado Pago ou após banco compensar a anterior)
+                    invoiceAmount = openCycleMonthAmount;
                 } else if (manualAmount !== null) {
-                    invoiceAmount = Math.max(
-                        0,
-                        Number((manualAmount - paidForThisCard).toFixed(2))
-                    );
+                    invoiceAmount = manualAmount;
                     isManualOpenValue = true;
                 }
 
@@ -604,7 +619,7 @@ export function computeFinanceMetrics(
                     isManualOpenValue,
                     isClosedBillPaid,
                     paidAmount: paidForThisCard,
-                    cardTransactions: cardTxs,
+                    cardTransactions: displayedCardTxs,
                 });
             }
         } else {

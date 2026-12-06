@@ -198,10 +198,6 @@ export function BanksTab({
                                 ? Math.min(100, Math.round((card.invoiceAmount / card.creditLimit) * 100))
                                 : null;
 
-                        const showManualBox =
-                            !card.isQuitacaoCard &&
-                            (card.dueDate === 'Em aberto' || card.isClosedBillPaid || card.isManualOpenValue);
-
                         return (
                             <div
                                 key={card.cardKey}
@@ -265,7 +261,9 @@ export function BanksTab({
                                                             : 'pagamentos registrados'
                                                     }`
                                                     : card.isClosedBillPaid
-                                                        ? `Fatura anterior quitada · Nova ${card.dueDate.toLowerCase()}`
+                                                        ? `Fatura atual em aberto${
+                                                            card.dueDate !== 'Em aberto' ? ` · Vence ${card.dueDate}` : ''
+                                                        }`
                                                         : `Fatura do mês · ${
                                                             card.dueDate === 'Em aberto'
                                                                 ? 'Em aberto'
@@ -314,57 +312,6 @@ export function BanksTab({
                                     </div>
                                 )}
 
-                                {/* Caixa de ajuste manual para fatura em aberto ou após quitação */}
-                                {showManualBox && (
-                                    <div className="mt-3 rounded-xl border border-white/[0.08] bg-[#0F1411] px-3 py-2.5">
-                                        {isEditingManual ? (
-                                            <div className="flex items-center gap-2">
-                                                <input
-                                                    type="text"
-                                                    inputMode="decimal"
-                                                    value={manualInput}
-                                                    onChange={(e) => setManualInput(e.target.value)}
-                                                    placeholder="Valor em aberto (ex: 120,50)"
-                                                    className="w-full rounded-lg border border-white/[0.1] bg-[#1A211D] px-2.5 py-1.5 font-mono text-xs text-[#F5F7F5] outline-none focus:border-[#22C55E]"
-                                                />
-                                                <button
-                                                    type="button"
-                                                    disabled={savingManual}
-                                                    onClick={() =>
-                                                        handleConfirmManual(card.itemId, card.accountId)
-                                                    }
-                                                    className="shrink-0 rounded-lg bg-[#22C55E] px-3 py-1.5 text-xs font-bold text-[#0B0E0C]"
-                                                >
-                                                    Salvar
-                                                </button>
-                                            </div>
-                                        ) : (
-                                            <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-[#9CA8A0]">
-                          {card.isClosedBillPaid
-                              ? 'Nova fatura em aberto de dezembro'
-                              : 'Total até hoje informado por você'}
-                        </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setEditingCardKey(card.cardKey);
-                                                        setManualInput(
-                                                            card.invoiceAmount > 0
-                                                                ? card.invoiceAmount.toFixed(2).replace('.', ',')
-                                                                : ''
-                                                        );
-                                                    }}
-                                                    className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#38BDF8] hover:underline"
-                                                >
-                                                    <Pencil className="h-3 w-3" />
-                                                    Ajustar
-                                                </button>
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-
                                 {/* Lista expansível de compras ou quitações */}
                                 <AnimatePresence>
                                     {isExpanded && (
@@ -376,31 +323,78 @@ export function BanksTab({
                                             className="overflow-hidden"
                                         >
                                             <div className="mt-3.5 border-t border-white/[0.07] pt-3">
-                                                <div className="flex items-center justify-between">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-[#9CA8A0]">
                             {card.isQuitacaoCard
                                 ? `Pagamentos de fatura (${card.cardTransactions.length})`
                                 : `Lançamentos na fatura (${card.cardTransactions.length})`}
                           </span>
 
-                                                    {!card.isQuitacaoCard && card.invoiceAmount > 0 && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() =>
-                                                                onOpenQuitacao(card.bankName, card.invoiceAmount)
-                                                            }
-                                                            className="inline-flex items-center gap-1 rounded-lg border border-[#22C55E]/30 bg-[#22C55E]/10 px-2.5 py-1 text-[11px] font-semibold text-[#22C55E]"
-                                                        >
-                                                            <CreditCard className="h-3 w-3" />
-                                                            Quitar fatura
-                                                        </button>
+                                                    {!card.isQuitacaoCard && (
+                                                        <div className="flex items-center gap-2">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    if (isEditingManual) {
+                                                                        setEditingCardKey(null);
+                                                                    } else {
+                                                                        setEditingCardKey(card.cardKey);
+                                                                        setManualInput(
+                                                                            card.invoiceAmount > 0
+                                                                                ? card.invoiceAmount.toFixed(2).replace('.', ',')
+                                                                                : ''
+                                                                        );
+                                                                    }
+                                                                }}
+                                                                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-[11px] font-semibold text-[#9CA8A0] hover:text-[#F5F7F5]"
+                                                            >
+                                                                <Pencil className="h-3 w-3" />
+                                                                Ajustar
+                                                            </button>
+
+                                                            {card.invoiceAmount > 0 && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        onOpenQuitacao(card.bankName, card.invoiceAmount)
+                                                                    }
+                                                                    className="inline-flex items-center gap-1 rounded-lg border border-[#22C55E]/30 bg-[#22C55E]/10 px-2.5 py-1 text-[11px] font-semibold text-[#22C55E]"
+                                                                >
+                                                                    <CreditCard className="h-3 w-3" />
+                                                                    Quitar fatura
+                                                                </button>
+                                                            )}
+                                                        </div>
                                                     )}
                                                 </div>
+
+                                                {isEditingManual && !card.isQuitacaoCard && (
+                                                    <div className="mt-2.5 flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0F1411] p-2">
+                                                        <input
+                                                            type="text"
+                                                            inputMode="decimal"
+                                                            value={manualInput}
+                                                            onChange={(e) => setManualInput(e.target.value)}
+                                                            placeholder="Valor manual (deixe vazio p/ automático)"
+                                                            className="w-full rounded-lg border border-white/[0.1] bg-[#1A211D] px-2.5 py-1.5 font-mono text-xs text-[#F5F7F5] outline-none focus:border-[#22C55E]"
+                                                        />
+                                                        <button
+                                                            type="button"
+                                                            disabled={savingManual}
+                                                            onClick={() =>
+                                                                handleConfirmManual(card.itemId, card.accountId)
+                                                            }
+                                                            className="shrink-0 rounded-lg bg-[#22C55E] px-3 py-1.5 text-xs font-bold text-[#0B0E0C]"
+                                                        >
+                                                            Salvar
+                                                        </button>
+                                                    </div>
+                                                )}
 
                                                 {card.cardTransactions.length === 0 ? (
                                                     <p className="py-3 text-center text-xs text-[#6E7771]">
                                                         {card.isClosedBillPaid
-                                                            ? 'Nenhuma nova compra lançada na fatura em aberto ainda.'
+                                                            ? 'Nenhuma compra nova lançada na fatura em aberto ainda.'
                                                             : 'Nenhum lançamento detalhado neste ciclo.'}
                                                     </p>
                                                 ) : (
