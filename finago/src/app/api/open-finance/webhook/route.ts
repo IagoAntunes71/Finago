@@ -23,7 +23,9 @@ export async function POST(req: NextRequest) {
         payload?.itemId || payload?.data?.itemId || payload?.item?.id || ''
     ).trim();
 
-    if (!itemId) {
+    const supportedEvents = ['item/updated', 'item/error', 'item/waiting_user_input',
+      'transactions/created', 'transactions/updated', 'transactions/deleted'];
+    if (!itemId || !supportedEvents.includes(event)) {
       return NextResponse.json({ ok: true, ignored: true });
     }
 
@@ -42,7 +44,6 @@ export async function POST(req: NextRequest) {
           .from('finago_bank_connections')
           .update({
             status: event === 'item/error' ? 'LOGIN_ERROR' : 'WAITING_USER_INPUT',
-            last_sync_at: new Date().toISOString(),
           })
           .eq('item_id', itemId);
 
@@ -56,7 +57,8 @@ export async function POST(req: NextRequest) {
             .from('finago_transactions')
             .delete()
             .in('id', deletedIds)
-            .eq('user_id', conn.user_id);
+            .eq('user_id', conn.user_id)
+            .eq('item_id', itemId);
       }
     }
 

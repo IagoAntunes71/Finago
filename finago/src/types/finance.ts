@@ -55,6 +55,8 @@ export interface BudgetConfig {
 }
 
 export interface BankCreditCard {
+    invoiceUnavailable?: boolean;
+    invoiceEstimated?: boolean;
     accountId: string;
     name: string;
     balance: number;

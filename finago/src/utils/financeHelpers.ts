@@ -36,6 +36,8 @@ export interface BankInvoiceSummary {
     viaAggregator: string | null;
     color: string;
     invoiceAmount: number;
+    invoiceUnavailable?: boolean;
+    invoiceEstimated?: boolean;
     creditLimit: number | null;
     availableLimit: number | null;
     dueDate: string;
@@ -538,22 +540,18 @@ export function computeFinanceMetrics(
                 const computedCycleCharges = allCardTxs.reduce((sum, t) => sum + t.amount, 0);
 
                 const officialMonthBill =
-                    card.openBillAmount != null && Number(card.openBillAmount) > 0
+                    card.openBillAmount != null
                         ? Number(card.openBillAmount)
                         : null;
 
                 const nextOfficialBill =
-                    card.nextOpenBillAmount != null && Number(card.nextOpenBillAmount) > 0
+                    card.nextOpenBillAmount != null
                         ? Number(card.nextOpenBillAmount)
                         : null;
 
                 const nextCycleCharges = Math.max(0, Number(card.nextCycleAmount ?? 0));
 
-                const openCycleMonthAmount = Math.max(
-                    0,
-                    Number(card.openCycleAmount ?? 0),
-                    computedCycleCharges
-                );
+                const openCycleMonthAmount = Math.max(0, card.openCycleAmount ?? computedCycleCharges);
 
                 const manualAmount =
                     card.manualOpenAmount != null && Number(card.manualOpenAmount) > 0
@@ -595,11 +593,11 @@ export function computeFinanceMetrics(
                     } else {
                         invoiceAmount = remainingClosedBill;
                     }
+                } else if (openCycleMonthAmount > 0) {
+                    invoiceAmount = openCycleMonthAmount;
                 } else if (manualAmount !== null) {
                     invoiceAmount = manualAmount;
                     isManualOpenValue = true;
-                } else if (openCycleMonthAmount > 0) {
-                    invoiceAmount = openCycleMonthAmount;
                 }
 
                 bankInvoices.push({
@@ -610,6 +608,8 @@ export function computeFinanceMetrics(
                     viaAggregator: isAggregator ? conn.connector_name : null,
                     color,
                     invoiceAmount,
+                    invoiceUnavailable: card.invoiceUnavailable && !isManualOpenValue,
+                    invoiceEstimated: !isManualOpenValue && (isClosedBillPaid ? nextOfficialBill === null : card.invoiceEstimated),
                     creditLimit:
                         card.creditLimit != null && card.creditLimit > 0 ? Number(card.creditLimit) : null,
                     availableLimit:

@@ -111,6 +111,9 @@ export function BanksTab({
                     </p>
                     <div className="mt-1">
                         <SplitCurrencyTicker value={metrics.currentInvoice} size="hero" />
+                        {metrics.bankCardsOnly.some((card) => card.invoiceUnavailable) && (
+                            <p className="text-xs opacity-70">Total parcial · aguardando dados</p>
+                        )}
                     </div>
                 </div>
 
@@ -275,7 +278,14 @@ export function BanksTab({
 
                                     <div className="flex shrink-0 items-center gap-2">
                                         <div className="text-right">
-                                            <SplitCurrencyTicker value={card.invoiceAmount} size="compact" />
+                                            {card.invoiceUnavailable ? (
+                                                <span className="text-xs">Aguardando dados</span>
+                                            ) : (
+                                                <>
+                                                    <SplitCurrencyTicker value={card.invoiceAmount} size="compact" />
+                                                    {card.invoiceEstimated && <span className="block text-xs opacity-70">Estimativa</span>}
+                                                </>
+                                            )}
                                             {limitUsagePct !== null && (
                                                 <p className="mt-0.5 font-mono text-[10.5px] text-[#9CA8A0]">
                                                     {limitUsagePct}% do limite
