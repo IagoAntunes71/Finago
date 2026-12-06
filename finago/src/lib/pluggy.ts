@@ -268,6 +268,21 @@ export async function createPluggyConnectToken(
   return data.accessToken;
 }
 
+function buildNextPaginationUrl(nextVal: string, currentQuery: string): string {
+  if (nextVal.startsWith('http://') || nextVal.startsWith('https://')) {
+    return nextVal;
+  }
+  if (nextVal.startsWith('/')) {
+    return `${PLUGGY_BASE_URL}${nextVal}`;
+  }
+  if (nextVal.startsWith('?')) {
+    return `${PLUGGY_BASE_URL}/v2/transactions${nextVal}`;
+  }
+  const baseUrl = new URL(`${PLUGGY_BASE_URL}/v2/transactions${currentQuery}`);
+  baseUrl.searchParams.set('page', nextVal);
+  return baseUrl.toString();
+}
+
 async function fetchAccountTransactions(
     accountId: string,
     headers: Record<string, string>,
@@ -357,7 +372,22 @@ async function fetchAccountTransactions(
     }
     allTxs.push(...data.results);
 
-    if (data.next && typeof data.next === 'string' && data.next.trim().length > 0) {
+    // Na Pluggy, o endpoint padrão /transactions usa paginação por `page` e `totalPages`
+    // (não aceita cursor `after=` que alguns endpoints v2 retornam).
+    if (
+        typeof data.totalPages === 'number' &&
+        typeof data.page === 'number' &&
+        data.page < data.totalPages
+    ) {
+      const u = new URL(`${activeBaseUrl}${query}`);
+      u.searchParams.set('page', String(data.page + 1));
+      nextUrl = u.toString();
+    } else if (
+        data.next &&
+        typeof data.next === 'string' &&
+        data.next.trim().length > 0 &&
+        !data.next.includes('after=')
+    ) {
       const rawNext = data.next.trim();
       if (rawNext.startsWith('http://') || rawNext.startsWith('https://')) {
         nextUrl = rawNext;
@@ -370,14 +400,6 @@ async function fetchAccountTransactions(
         u.searchParams.set('page', rawNext);
         nextUrl = u.toString();
       }
-    } else if (
-        typeof data.totalPages === 'number' &&
-        typeof data.page === 'number' &&
-        data.page < data.totalPages
-    ) {
-      const u = new URL(`${activeBaseUrl}${query}`);
-      u.searchParams.set('page', String(data.page + 1));
-      nextUrl = u.toString();
     } else {
       nextUrl = null;
     }
