@@ -333,7 +333,6 @@ async function fetchAccountTransactions(
           errBody.slice(0, 400)
       );
 
-      // Na primeira página, tenta alternativas de query (`from` / `pageSize`) ou endpoint (`/transactions` vs `/v2/transactions`)
       if (pages === 0 && includeFrom) {
         includeFrom = false;
         query = buildQuery(false);
@@ -372,8 +371,6 @@ async function fetchAccountTransactions(
     }
     allTxs.push(...data.results);
 
-    // Na Pluggy, o endpoint padrão /transactions usa paginação por `page` e `totalPages`
-    // (não aceita cursor `after=` que alguns endpoints v2 retornam).
     if (
         typeof data.totalPages === 'number' &&
         typeof data.page === 'number' &&
@@ -601,7 +598,6 @@ export async function syncPluggyItem(
       '0'
   )}`;
 
-  // Janela ampliada de histórico: 180 dias para trás e até 180 dias para frente (parcelas futuras)
   const historyFromDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
   }).format(new Date(Date.now() - 180 * 24 * 60 * 60 * 1000));
@@ -873,7 +869,6 @@ export async function syncPluggyItem(
           continue;
         }
       } else {
-        // Conta corrente / depósito: importa débitos E créditos efetivados (ex: Pix recebido de terceiros)
         if (isFutureForecast) continue;
 
         const isBillPaymentOnChecking =
@@ -1023,7 +1018,6 @@ export async function syncPluggyItem(
             (!isDueInPast ? formatPluggyShortDate(rawDueISO) : 'Em aberto') ||
             'Em aberto';
 
-        // Extrai histórico de faturas antigas encerradas / vencidas com identificação de pagamento
         const paymentsByBill = billPaymentsByBillIdByAccountId.get(acc.id) || new Map<string, number>();
         const cardPaySignals = cardPaymentSignalsByAccountId.get(acc.id) || [];
 
@@ -1117,9 +1111,28 @@ export async function syncPluggyItem(
   );
 
   if (rowsToUpsert.length > 0) {
-    const { error: upsertError } = await db
+    let { error: upsertError } = await db
         .from('finago_transactions')
         .upsert(rowsToUpsert, { onConflict: 'id' });
+
+    if (
+        upsertError &&
+        /(account_type|is_future_forecast|bill_id|bill_due_month)/i.test(upsertError.message || '')
+    ) {
+      const legacyRows = rowsToUpsert.map(
+          ({
+             account_type: _a,
+             is_future_forecast: _b,
+             bill_id: _c,
+             bill_due_month: _d,
+             ...rest
+           }) => rest
+      );
+      const retry = await db
+          .from('finago_transactions')
+          .upsert(legacyRows, { onConflict: 'id' });
+      upsertError = retry.error;
+    }
 
     if (upsertError) {
       throw new Error(`Erro ao salvar lançamentos no Supabase: ${upsertError.message}`);
@@ -1140,25 +1153,32 @@ export async function syncPluggyItem(
     if (cov.truncated) anyTruncated = true;
   }
 
-  const { error: connUpsertError } = await db
+  const connectionPayload = {
+    item_id: itemId,
+    ...(resolvedUserId ? { user_id: resolvedUserId } : {}),
+    connector_name: connectorName,
+    status,
+    last_sync_at: new Date().toISOString(),
+    credit_cards: creditCards,
+    history_coverage: {
+      oldestTxDate: oldestAcrossAccounts,
+      newestTxDate: newestAcrossAccounts,
+      totalFetched: rowsToUpsert.length,
+      truncated: anyTruncated,
+    },
+  };
+
+  let { error: connUpsertError } = await db
       .from('finago_bank_connections')
-      .upsert(
-          {
-            item_id: itemId,
-            ...(resolvedUserId ? { user_id: resolvedUserId } : {}),
-            connector_name: connectorName,
-            status,
-            last_sync_at: new Date().toISOString(),
-            credit_cards: creditCards,
-            history_coverage: {
-              oldestTxDate: oldestAcrossAccounts,
-              newestTxDate: newestAcrossAccounts,
-              totalFetched: rowsToUpsert.length,
-              truncated: anyTruncated,
-            },
-          },
-          { onConflict: 'item_id' }
-      );
+      .upsert(connectionPayload, { onConflict: 'item_id' });
+
+  if (connUpsertError && /history_coverage/i.test(connUpsertError.message || '')) {
+    const { history_coverage: _hc, ...legacyConnPayload } = connectionPayload;
+    const retryConn = await db
+        .from('finago_bank_connections')
+        .upsert(legacyConnPayload, { onConflict: 'item_id' });
+    connUpsertError = retryConn.error;
+  }
 
   if (connUpsertError) {
     throw new Error(`Erro ao salvar banco no Supabase: ${connUpsertError.message}`);
